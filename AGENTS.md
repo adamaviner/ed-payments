@@ -21,6 +21,11 @@ The README has the API and the "Adopt in 5 steps" set-up.
    payment means for your records (an order, a bid paid, an item refunded) happens in the callbacks,
    which run inside the library's transaction: write your rows there, and return `{ refuse }` from
    `paid` (or throw) when the sale can't happen, so the money is owed back.
+   **One payment per thing:** a `ref` with its `purpose` is one thing, paid once. `start` and `startScheduleCheckout`
+   refuse a thing already paid or on its way ("This is already paid.") and take its open checkout as `replaces`, so two
+   tabs or a reload can't pay twice. Give each order, registration or gift its own ref, never one that many payments
+   share (an offering sold more than once); to pay in parts, name the part in `purpose` (`rentalDeposit` /
+   `rentalFinal` on one ref) or use a ref per part. Still refuse in `paid` what your records say is paid: that is the backstop.
 5. **One instance, all callbacks.** `definePayments(...).withCallbacks(...)` once, in `convex/payments.ts`.
    Every callback is required, even if it only logs. Use `payments.args.*` as their `args`.
 6. **Who may do what is the app's.** Gate your own actions (`setupPaymentMethod`, `setupPaypalMethod`,

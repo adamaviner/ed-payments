@@ -174,12 +174,12 @@ describe('hardening', () => {
     for (const amountCents of [0, -100, 12.5, Number.NaN]) {
       await expect(t.action(api.shop.buy, { processor: 'stripe', method: 'card', amountCents })).rejects.toThrow(/at least one cent/)
     }
-    for (let i = 0; i < 3; i++) await t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
-    await expect(t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'EVE@example.org ' })).rejects.toThrow(/Too many tries/)
+    for (let i = 0; i < 3; i++) await t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org', refId: `o${i}` })
+    await expect(t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'EVE@example.org ', refId: 'o3' })).rejects.toThrow(/Too many tries/)
     const user = t.withIdentity({ subject: 'eve' })
-    await user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
-    await user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
-    await expect(user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'other@example.org' })).rejects.toThrow(/right now/)
+    await user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org', refId: 'o4' })
+    await user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org', refId: 'o5' })
+    await expect(user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'other@example.org', refId: 'o6' })).rejects.toThrow(/right now/)
   })
 
   test('saving a method and retrying are rate-limited too', async () => {
@@ -200,7 +200,7 @@ describe('hardening', () => {
     // a saved method, a declined charge, an on-session retry with its client secret, a refund, the upkeep.
     const s = await t.action(api.shop.buy, { processor: 'stripe', method: 'card' })
     await t.fetch('/stripe/webhook', await stripe.pay((await t.query(api.shop.status, { id: s.checkoutId }))!.processorCheckoutId!))
-    const p = await t.action(api.shop.buy, { processor: 'paypal', method: 'card' })
+    const p = await t.action(api.shop.buy, { processor: 'paypal', method: 'card', refId: 'o2' })
     await t.fetch('/paypal/webhook', pp.approve((await t.query(api.shop.status, { id: p.checkoutId }))!.processorCheckoutId!))
     const { stripeCustomerId } = await t.action(api.bids.setup, { user: 'u1', email: 'ana@example.org' })
     const pm = stripe.saveMethod(stripeCustomerId, 'decline')
@@ -214,7 +214,7 @@ describe('hardening', () => {
     stripe.refuse(() => Response.json({ error: { message: 'down' } }, { status: 500 }))
     await t.action(internal.paymentsWorker.sweep, {})
     await t.action(internal.paymentsWorker.reconcile, {})
-    await expect(t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'z@example.org' })).rejects.toThrow()
+    await expect(t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'z@example.org', refId: 'o3' })).rejects.toThrow()
 
     const c = app.components.payments
     const rows = await t.run(async (ctx) => ({
@@ -287,12 +287,13 @@ describe('worker and crons', () => {
 describe('rate limits on the saved-method entries', () => {
   // One row per limited entry: the calls the test app allows a payer (its limit of 3, times the entry's scale), then refused.
   const limited = /Too many tries|right now/
+  let gifts = 0
   const cases: [string, number, (t: ReturnType<typeof createTest>) => Promise<unknown>][] = [
     ['savedMethods', 12, (t) => t.action(api.bids.methods, { user: 'u1' })],
     ['verifyMethodOwner', 12, (t) => t.action(api.bids.verify, { user: 'u1', paymentMethodId: 'pm_nobody' })],
     ['removeSavedMethod', 3, (t) => t.action(api.bids.remove, { user: 'u1', paymentMethodId: 'pm_nobody' })],
     ['changeScheduleMethod', 3, (t) => t.action(api.monthly.changeMethod, { scheduleId: 'nothing', paymentMethodId: 'pm_nobody' })],
-    ['startOnPage', 3, (t) => t.action(api.give.onPage, { processor: 'stripe', method: 'card', email: 'u1@example.org' })],
+    ['startOnPage', 3, (t) => t.action(api.give.onPage, { processor: 'stripe', method: 'card', email: 'u1@example.org', gift: `g${gifts++}` })],
   ]
   test.each(cases)('%s is limited per payer', async (_name, allowed, call) => {
     const t = createTest()

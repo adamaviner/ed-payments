@@ -775,6 +775,18 @@ new order. That covers a card declined in Card Fields (PayPal answers the captur
 `DECLINED`, then takes no other card on that order), `ORDER_ALREADY_CAPTURED` with nothing paid, `MAX_NUMBER_OF_PAYMENT_ATTEMPTS_EXCEEDED`,
 `ORDER_EXPIRED`, `ORDER_COMPLETED_OR_VOIDED` with the order unpaid, and an order that is gone.
 
+**One payment per thing.** A thing is this app's `ref` with its `purpose`, and it is paid once. `start` and
+`startScheduleCheckout` (every `ui`, `startOnPage` included) without `replaces` look at the thing's checkouts first, in the
+transaction that would make the new one, so two tabs, a reload or two presses at once can't pay for it twice: one paid (and
+not refunded in full) or a bank payment on its way refuses the start ("This is already paid." / "A payment for this is
+already on its way."), with nothing made and no start counted; one still open is taken as `replaces` (reused when nothing
+that matters changed, else closed and the new one linked to it, as above), so if both are paid anyway the chain decides
+which one counts. One the buyer cancelled, that expired or failed, or that was turned away (`refund_needed`) doesn't stop a
+new start. Off-session charges (`chargeSaved`, a schedule's months) and on-session retries keep their own keys and don't
+count. So give each order, registration or gift its own ref, never one that many payments share (an offering sold more than
+once, a person's test payments). Paying in parts names the part in `purpose` (`rentalDeposit` and `rentalFinal` on one
+ref) or uses a ref per part. `onPaid` refusing what the app's own records say is already paid stays the backstop.
+
 **`startOnPage` and the chain of presses.** `startOnPage(ctx, { ...start's args without ui, schedule? })` is the on-page start
 for a whole attempt to pay for one thing. The app keeps one `ref` (and `purpose`) for the attempt, e.g. its pending
 donation; with `schedule: { owner, anchorDay?, stripeCustomerId? }` the press is a schedule's first payment (as
@@ -896,6 +908,13 @@ the webhooks registered on the live deployment:
 
 ### v0.11.0 (unreleased)
 
+- **One payment per thing (`ref` and `purpose`):** `start` and `startScheduleCheckout` without `replaces` now refuse a
+  thing already paid or on its way ("This is already paid.") and take its open checkout as `replaces`, closing it when
+  anything differs, whoever started it (see "One payment per thing"). A ref that several payments share has to become one
+  per payment before upgrading: ed-market's checkout starts `{ type: 'offering', id }` with `purpose: 'order'` (a second
+  buyer of an offering with a quantity over one, or of a donation offering, would be refused, and one buyer's start would
+  close another's open checkout) and its test page's per-admin `{ type: 'test' }`. ed-schedule's donations (a ref per
+  gift) need no change.
 - **`startOnPage`** starts a one-off or a schedule's first payment under one ref per attempt; switch with `replaces`.
   The first payment in a chain of presses to settle is the one paid, the others are closed, and a later one is
   `refund_needed`. An app that kept its own replaced-press handling (a new ref per change, a dead-start timer, a guard

@@ -95,9 +95,8 @@ export async function begin(
     ...(save ? { scheduleId: save.scheduleId, schedulePeriod: save.schedulePeriod, stripeCustomerId: save.stripeCustomerId } : {}),
     now,
   }
-  const made = a.replaces
-    ? await ctx.runMutation(p.component.checkouts.createReplacing, { ...row, replaces: a.replaces })
-    : { id: await ctx.runMutation(p.component.checkouts.create, row), created: true }
+  const made = await ctx.runMutation(p.component.checkouts.createForRef, { ...row, replaces: a.replaces })
+  if ('paid' in made) throw new ConvexError(PAID_SENTENCE[made.paid])
   if (!made.created) return { replacedBy: made.id }
   const checkoutId = made.id
   try {
@@ -609,8 +608,9 @@ async function reorder(p: Payments, ctx: RunActionCtx, c: Checkout): Promise<str
   return r.outcome === 'reordered' ? order.id : null
 }
 
-const paidSentence = (status: CheckoutStatus) =>
-  status === 'paid' || status === 'refund_needed' ? 'This is already paid.' : status === 'processing' ? 'A payment for this is already on its way.' : null
+const PAID_SENTENCE = { paid: 'This is already paid.', processing: 'A payment for this is already on its way.' } as const
+
+const paidSentence = (status: CheckoutStatus) => (status === 'paid' || status === 'refund_needed' ? PAID_SENTENCE.paid : status === 'processing' ? PAID_SENTENCE.processing : null)
 
 /**
  * @internal The payer pressed again (start or startScheduleCheckout with replaces). Counted against

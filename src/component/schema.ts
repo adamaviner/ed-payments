@@ -163,6 +163,7 @@ export default defineSchema({
     .index('by_processorCheckoutId', ['processorCheckoutId'])
     .index('by_paymentRef', ['paymentRef'])
     .index('by_ref', ['ref.type', 'ref.id'])
+    .index('by_app_ref_purpose_status', ['app', 'ref.type', 'ref.id', 'purpose', 'status'])
     .index('by_createdAt', ['createdAt'])
     .index('by_status_createdAt', ['status', 'createdAt'])
     .index('by_retryOf', ['retryOf'])

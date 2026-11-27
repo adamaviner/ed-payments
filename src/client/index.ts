@@ -247,6 +247,8 @@ export interface StartArgs<T> {
    * purpose is cancelled (its start given back) and a new one started; one for another thing is left alone. A paid or
    * processing one for the same ref and purpose is refused ("This is already paid."). Each press with it counts against
    * a separate 'replace' limit. Two presses naming the same checkout make one new checkout: the later one gets it back.
+   * Without it, the thing's own checkouts decide (one payment per ref and purpose, any ui): a paid or processing one
+   * refuses the start, and an open one is taken as replaces.
    */
   replaces?: string
 }
@@ -263,7 +265,7 @@ export type OnPagePayment = { processor: 'stripe'; clientSecret: string; returnU
 export interface StartedOnPage {
   checkoutId: string
   onPage: OnPagePayment
-  /** True when the checkout given in replaces was returned again. */
+  /** True when an open checkout for the thing (the one given in replaces, or found for the ref) was returned again. */
   reused: boolean
 }
 
@@ -485,7 +487,8 @@ export class Payments<C extends GenericValidator = GenericValidator> {
    * Starts a checkout from an action: makes the row, asks the processor for its checkout (keyed by
    * the row's id, so a retry gets the same one), and returns where to send the buyer, or with
    * `ui: 'embedded'` what the app's page needs to show it, or with `ui: 'onPage'` what the app's
-   * form needs to confirm it (see replaces). Rate-limited per signed-in user (else per payer email,
+   * form needs to confirm it (see replaces). One payment per thing (ref and purpose): a thing paid or on its way is
+   * refused, and its open checkout is taken as replaces. Rate-limited per signed-in user (else per payer email,
    * or limitKey) and overall; a reused checkout counts nothing.
    */
   async start(ctx: RunActionCtx, a: StartArgs<Infer<C>> & { ui: 'onPage' }): Promise<StartedOnPage>

@@ -114,24 +114,62 @@ export const createCharge = mutation({
 })
 
 /**
- * create for a press that replaces an earlier checkout (start with replaces). The earlier one, when it
- * is this app's for the same ref and purpose, is marked replacedBy in the same transaction, so two
- * presses at once make one checkout: a press that finds it already replaced gets the replacing
- * checkout's id back (created: false), with nothing made and no start counted.
+ * create for start and startScheduleCheckout: one payment per thing, an app's ref and purpose. Decided in this
+ * transaction, so two starts at once (two tabs, a reload, a double press) make one checkout:
+ * - a payment for the thing that is paid or on its way (paidForRef) refuses the start, nothing made ({ paid });
+ * - with replaces, the earlier checkout (when it is this app's for the same ref and purpose) is marked replacedBy, and one
+ *   already replaced gives the replacing checkout's id back (created: false), with nothing made and no start counted;
+ * - another checkout for the thing still open gives its id back the same way, for the caller to start again with it as replaces.
  */
-export const createReplacing = mutation({
-  args: { ...createArgs, replaces: v.string() },
-  returns: v.object({ id: v.string(), created: v.boolean() }),
+export const createForRef = mutation({
+  args: { ...createArgs, replaces: v.optional(v.string()) },
+  returns: v.union(v.object({ id: v.string(), created: v.boolean() }), v.object({ paid: v.union(v.literal('paid'), v.literal('processing')) })),
   handler: async (ctx, { replaces, ...a }) => {
-    const oldId = ctx.db.normalizeId('checkouts', replaces)
+    const oldId = replaces ? ctx.db.normalizeId('checkouts', replaces) : null
     const old = oldId ? await ctx.db.get(oldId) : null
     const same = old && old.app === a.app && old.ref.type === a.ref.type && old.ref.id === a.ref.id && old.purpose === a.purpose ? old : null
     if (same?.replacedBy) return { id: same.replacedBy, created: false }
+    const paid = await paidForRef(ctx, a)
+    if (paid) return { paid }
+    const open = await openForRef(ctx, a, same?._id)
+    if (open) return { id: open, created: false }
     const made = await insertCheckout(ctx, a)
     if (same) await ctx.db.patch(same._id, { replacedBy: made.id })
     return made
   },
 })
+
+type Thing = { app: string; ref: { type: string; id: string }; purpose: string }
+
+/** Only checkouts a start made pay for a thing here: off-session charges and their retries keep their own keys (chargeKey, retryOf, a schedule's period). */
+const started = (x: Doc<'checkouts'>) => x.kind === undefined || x.kind === 'hosted' || x.kind === 'onPage'
+
+const forThing = (ctx: QueryCtx, t: Thing, status: Doc<'checkouts'>['status']) =>
+  ctx.db.query('checkouts').withIndex('by_app_ref_purpose_status', (q) => q.eq('app', t.app).eq('ref.type', t.ref.type).eq('ref.id', t.ref.id).eq('purpose', t.purpose).eq('status', status))
+
+/**
+ * How a started payment for the thing stands when one paid it (and wasn't refunded in full) or is paying it by bank (and
+ * counts: not owed back); null when none did. A refund_needed one was turned away (the app refused it, the amount was
+ * wrong, the buyer cancelled, or another payment came first, which is found itself), so it doesn't pay the thing.
+ */
+async function paidForRef(ctx: QueryCtx, t: Thing): Promise<'paid' | 'processing' | null> {
+  for await (const x of forThing(ctx, t, 'paid')) if (started(x) && x.refundedCents < (x.paidCents ?? x.amountCents)) return 'paid'
+  for await (const x of forThing(ctx, t, 'processing')) if (started(x) && counts(x)) return 'processing'
+  return null
+}
+
+/** The newest started checkout for the thing still open (other than `except`, the one a press is replacing). */
+async function openForRef(ctx: QueryCtx, t: Thing, except?: Id<'checkouts'>): Promise<Id<'checkouts'> | null> {
+  let newest: Doc<'checkouts'> | null = null
+  for (const status of ['created', 'pending'] as const) {
+    for await (const x of forThing(ctx, t, status).order('desc')) {
+      if (x._id === except || !started(x)) continue
+      if (!newest || x._creationTime > newest._creationTime) newest = x
+      break
+    }
+  }
+  return newest?._id ?? null
+}
 
 /** The last checkout in a chain of presses (replacedBy), from the one an app kept; the id itself when it wasn't replaced. */
 export const latest = query({
