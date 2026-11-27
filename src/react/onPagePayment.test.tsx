@@ -325,3 +325,103 @@ test('picker: retry mode pays the checkout’s amount with Stripe’s form or Pa
   expect(calls).toEqual(['submit', 'retry card', 'confirmPayment pi_2_secret_x', 'retry paypal'])
   expect(navigate).toHaveBeenCalledWith('https://app.example.org/thanks?token=ORDER3')
 })
+
+test('picker: a PayPal capture that throws goes to the return page, which asks how it stands, and no later press starts another payment', async () => {
+  const start = vi.fn((a: OnPageStartArgs) => {
+    calls.push(`start ${a.method} ${a.processor} ${a.replaces ?? '-'}`)
+    return Promise.resolve(paypalStarted(1))
+  })
+  capture.mockRejectedValueOnce(new Error('[CONVEX A(payments:completeReturn)] Connection lost while action was in flight'))
+  const navigate = vi.fn()
+  render(<OnPagePayment {...props(start)} amountCents={2_500} tabs={TABS} method="paypal" navigate={navigate} />)
+  await finish(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => buttons[0].onApprove({ orderID: await buttons[0].createOrder() }, {}))
+  expect(navigate).toHaveBeenCalledWith('https://app.example.org/thanks?token=ORDER1')
+  expect(screen.queryByRole('alert')).toBeNull()
+  await act(async () => {
+    await expect(buttons[0].createOrder()).rejects.toThrow('This payment can’t be started now.')
+  })
+  expect(calls).toEqual(['start paypal paypal -'])
+})
+
+test('picker: once paid, a press on PayPal’s button or Stripe’s starts nothing more', async () => {
+  const paypalStart = vi.fn((a: OnPageStartArgs) => {
+    calls.push(`start ${a.method} ${a.processor} ${a.replaces ?? '-'}`)
+    return Promise.resolve(paypalStarted(1))
+  })
+  capture.mockResolvedValueOnce({ status: 'paid' })
+  const navigate = vi.fn()
+  render(<OnPagePayment {...props(paypalStart)} amountCents={2_500} tabs={TABS} method="paypal" navigate={navigate} />)
+  await finish(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => buttons[0].onApprove({ orderID: await buttons[0].createOrder() }, {}))
+  expect(navigate).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    await expect(buttons[0].createOrder()).rejects.toThrow('This payment can’t be started now.')
+  })
+  expect(paypalStart).toHaveBeenCalledTimes(1)
+  cleanup()
+
+  const stripeStart = vi.fn((a: OnPageStartArgs) => {
+    calls.push(`start ${a.method} ${a.processor} ${a.replaces ?? '-'}`)
+    return Promise.resolve(stripeStarted(2))
+  })
+  render(<OnPagePayment {...props(stripeStart)} amountCents={1_000} tabs={TABS} navigate={navigate} />)
+  await finish(STRIPE_JS)
+  const button = await enabled('Give $25')
+  await press(button)
+  expect(navigate).toHaveBeenLastCalledWith('https://app.example.org/thanks?payment_intent=pi_1')
+  expect(button.hasAttribute('disabled')).toBe(true)
+  await press(button)
+  expect(stripeStart).toHaveBeenCalledTimes(1)
+  expect(calls).toEqual(['start paypal paypal -', 'submit', 'start card stripe -', 'confirmPayment pi_2_secret_x'])
+})
+
+test('picker: while the app says disabled, the tabs, Stripe’s button and PayPal’s button start nothing', async () => {
+  const start = vi.fn((a: OnPageStartArgs) => {
+    calls.push(`start ${a.method} ${a.processor} ${a.replaces ?? '-'}`)
+    return Promise.resolve(a.method === 'paypal' ? paypalStarted(1) : stripeStarted(1))
+  })
+  const { rerender } = render(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} disabled />)
+  await finish(STRIPE_JS)
+  await waitFor(() => expect(made).toHaveLength(1))
+  await act(async () => {})
+  expect(screen.getAllByRole('tab').every((t) => t.hasAttribute('disabled'))).toBe(true)
+  const button = screen.getByRole('button', { name: 'Give $25' })
+  expect(button.hasAttribute('disabled')).toBe(true)
+  await press(button)
+  rerender(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} method="paypal" disabled />)
+  await finish(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => {
+    await expect(buttons[0].createOrder()).rejects.toThrow('This payment can’t be started now.')
+  })
+  expect(start).not.toHaveBeenCalled()
+  rerender(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} method="paypal" />)
+  await act(async () => expect(await buttons[0].createOrder()).toBe('ORDER1'))
+  expect(calls).toEqual(['start paypal paypal -'])
+})
+
+test('picker: a press on another tab after a decline passes the checkout the last press started as replaces', async () => {
+  let n = 0
+  const start = vi.fn((a: OnPageStartArgs) => {
+    calls.push(`start ${a.method} ${a.processor} ${a.replaces ?? '-'}`)
+    n++
+    return Promise.resolve(a.method === 'paypal' ? paypalStarted(n) : stripeStarted(n))
+  })
+  confirmPayment.mockImplementation(async (o) => {
+    calls.push(`confirmPayment ${o.clientSecret}`)
+    return { error: { message: 'Your card was declined.' } }
+  })
+  render(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} />)
+  await finish(STRIPE_JS)
+  await press(await enabled('Give $25'))
+  fireEvent.click(screen.getByRole('tab', { name: /Bank/ }))
+  await press(await enabled('Give $25 by bank'))
+  fireEvent.click(screen.getByRole('tab', { name: 'PayPal' }))
+  await finish(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => expect(await buttons[0].createOrder()).toBe('ORDER3'))
+  expect(calls.filter((c) => c.startsWith('start'))).toEqual(['start card stripe -', 'start ach stripe co_1', 'start paypal paypal co_2'])
+})
