@@ -171,6 +171,9 @@ async function openForRef(ctx: QueryCtx, t: Thing, except?: Id<'checkouts'>): Pr
   return newest?._id ?? null
 }
 
+/** Far more checkouts than one attempt's chain of presses has (each press is rate-limited): walks along a chain (latest, chainOf) stop there. */
+const MAX_CHAIN = 100
+
 /** The last checkout in a chain of presses (replacedBy), from the one an app kept; the id itself when it wasn't replaced. */
 export const latest = query({
   args: { id: v.string() },
@@ -178,7 +181,7 @@ export const latest = query({
   handler: async (ctx, { id }) => {
     let at = ctx.db.normalizeId('checkouts', id)
     let last = id
-    for (let i = 0; at && i < 50; i++) {
+    for (let i = 0; at && i < MAX_CHAIN; i++) {
       const c: Doc<'checkouts'> | null = await ctx.db.get(at)
       if (!c?.replacedBy) break
       last = c.replacedBy
@@ -575,9 +578,6 @@ async function chainOf(ctx: QueryCtx, c: Doc<'checkouts'>): Promise<Doc<'checkou
   }
   return [...seen.values()].filter((x) => x._id !== c._id)
 }
-
-/** Far more presses than one attempt makes (each is rate-limited); the walk stops there. */
-const MAX_CHAIN = 100
 
 /** How another checkout in a checkout's chain of presses stands when it was paid or is being paid by bank; null when none was. */
 export const chainPaid = query({

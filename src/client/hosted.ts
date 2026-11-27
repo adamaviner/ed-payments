@@ -34,15 +34,19 @@ export interface Replaced {
   replacedBy: string
 }
 
-/** How many checkouts a press follows through replacedBy (a press naming an old checkout after several changes) before giving up. */
-export const MAX_REPLACED_HOPS = 4
+/**
+ * How many times a start starts over when createForRef hands it another checkout instead of making one: the checkout a
+ * press racing this one made in its place, or the thing's open checkout (one payment per ref and purpose). A bound on
+ * races lost, not on a chain's length: latest() follows the chain to its end (MAX_CHAIN in the component) before each try.
+ */
+export const MAX_START_OVERS = 4
 
 /** @internal What a press says when it can't catch up with the presses after it. */
 export const STALE_PRESS = 'This payment was changed in another tab or press. Please reload the page and try again.'
 
 /** @internal start for a one-off: a checkout another press already replaced is followed to the one that replaced it. */
 export async function start(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown>): Promise<StartedRedirect | StartedEmbedded | StartedOnPage> {
-  for (let hop = 0; hop < MAX_REPLACED_HOPS; hop++) {
+  for (let hop = 0; hop < MAX_START_OVERS; hop++) {
     const r = await begin(p, ctx, a)
     if (!('replacedBy' in r)) return r
     a = { ...a, replaces: r.replacedBy }

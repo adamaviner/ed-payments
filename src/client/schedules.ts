@@ -10,7 +10,7 @@ import { DEFAULT_CHARGE_HOUR_UTC, DEFAULT_RETRY_DAYS, anchorDayOf, isAnchorDay }
 import { isMethodFor, type Method, type Payer, type Processor, type Ref } from '../core/types.js'
 import type { Payments, RunActionCtx, RunMutationCtx, RunQueryCtx, SchedulerCtx, StartArgs, StartUi, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
 import { getOrderOrNull, orderVault } from '../core/paypal.js'
-import { MAX_REPLACED_HOPS, STALE_PRESS, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
+import { MAX_START_OVERS, STALE_PRESS, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
 import { ensureCustomer, verifyOwner } from './saved.js'
 import { savePaypalMethod } from './paypalVault.js'
 import { cleanPayer, errorText } from './util.js'
@@ -140,7 +140,7 @@ export async function startSchedule<T>(p: Payments, ctx: SchedulerCtx, a: StartS
 
 export async function startScheduleCheckout<T>(p: Payments, ctx: RunActionCtx, a: StartScheduleCheckoutArgs<T>): Promise<(StartedRedirect | StartedEmbedded | StartedOnPage) & { scheduleId: string }> {
   // A first payment another press already replaced is followed to the one that replaced it.
-  for (let hop = 0; hop < MAX_REPLACED_HOPS; hop++) {
+  for (let hop = 0; hop < MAX_START_OVERS; hop++) {
     const r = await startScheduleCheckoutOnce(p, ctx, a)
     if (!('replacedBy' in r)) return r
     a = { ...a, replaces: r.replacedBy }
