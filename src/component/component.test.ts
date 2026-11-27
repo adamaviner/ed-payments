@@ -13,7 +13,8 @@ function setup() {
   const t = createTest()
   const mutate = <F extends FunctionReference<'mutation', 'internal'>>(fn: F, args: FunctionArgs<F>) => t.run(async (ctx): Promise<FunctionReturnType<F>> => await ctx.runMutation(fn, args))
   const read = <F extends FunctionReference<'query', 'internal'>>(fn: F, args: FunctionArgs<F>) => t.run(async (ctx): Promise<FunctionReturnType<F>> => await ctx.runQuery(fn, args))
-  const create = (o: { amountCents?: number; processor?: 'stripe' | 'paypal'; context?: unknown; limitKey?: string; now?: number } = {}) => t.mutation(api.host.create, { now: NOW, ...o })
+  const create = (o: { amountCents?: number; processor?: 'stripe' | 'paypal'; context?: unknown; limitKey?: string; kind?: 'onPage'; now?: number } = {}) =>
+    t.mutation(api.host.create, { now: NOW, ...o })
   const checkout = async (id: string) => (await read(pay.checkouts.get, { id }))!
   const calls = (name?: string) => t.query(api.host.calls, {}).then((cs) => cs.filter((c) => !name || c.name === name))
   const paid = async (o: { amountCents?: number; context?: unknown } = {}) => {
@@ -358,6 +359,20 @@ describe('cleanup', () => {
     expect(await read(pay.refunds.forCheckout, { checkoutId: kept })).toHaveLength(1)
     expect(await read(pay.checkouts.get, { id: alsoOld })).toBeNull()
     expect(await mutate(pay.events.begin, { processor: 'stripe', eventId: 'evt_old', type: 'x', now: later })).toBe('new')
+  })
+
+  test('keeps the PayPal orders an on-page checkout moved on from for 30 days, each found by its order id', async () => {
+    const { mutate, read, create } = setup()
+    const id = await create({ processor: 'paypal', kind: 'onPage' })
+    await mutate(pay.checkouts.attach, { id, processorCheckoutId: 'ORDER-OLD' })
+    expect(await mutate(pay.checkouts.reorder, { id, processorCheckoutId: 'ORDER-NEW', now: NOW })).toEqual({ outcome: 'reordered' })
+    expect((await read(pay.checkouts.byFormerOrder, { orderId: 'ORDER-OLD' }))?.id).toBe(id)
+    expect(await read(pay.checkouts.byFormerOrder, { orderId: 'ORDER-NEW' })).toBeNull()
+    // Dated by the real clock, as the test wrote them.
+    await mutate(pay.maintenance.cleanup, { now: Date.now() + 29 * DAY })
+    expect((await read(pay.checkouts.byFormerOrder, { orderId: 'ORDER-OLD' }))?.id).toBe(id)
+    await mutate(pay.maintenance.cleanup, { now: Date.now() + 31 * DAY })
+    expect(await read(pay.checkouts.byFormerOrder, { orderId: 'ORDER-OLD' })).toBeNull()
   })
 
   test('keeps an abandoned checkout inside the retention', async () => {

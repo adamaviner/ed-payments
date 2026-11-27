@@ -363,7 +363,8 @@ call; a reload asks again, which the library answers the same. It returns one of
 | `error` with `reason`: `no_token`, `not_found`, `request_failed` | No token in the address, not one of this app's payments, or the call failed (`error`).                                                                                                                  |
 
 with `purpose` and `ref` on the settled states, and `retry()` to ask again after `request_failed`
-(each call counts against the few the library allows per token).
+(each call counts against the few the library allows per checkout; a token that isn't one of this app's checkouts
+counts nothing and asks no processor).
 
 ```tsx
 const back = checkoutReturnToken(location.search) // or the router's search params; null: not a return
@@ -774,7 +775,8 @@ already paid." / "A payment for this is already on its way."). The new checkout 
 transaction that makes it, so two presses naming the same checkout make one: the later press follows `replacedBy` and
 reuses that checkout (or, if it differs, replaces it in turn). After a PayPal decline at the capture (`INSTRUMENT_DECLINED`) the same order comes back. When
 PayPal won't take it again the library makes a new order under the same checkout, counting no new start, and never captures the
-old one; `completeReturn` then answers `declined: true` with `reordered: true`, and the next `start` with `replaces` returns the
+old one; `completeReturn` then answers `declined: true` with `reordered: true` (for the old order's token too: the orders a
+checkout moved on from are kept 30 days, so PayPal is never asked about a token), and the next `start` with `replaces` returns the
 new order. That covers a card declined in Card Fields (PayPal answers the capture 201 with the order `COMPLETED` and its capture
 `DECLINED`, then takes no other card on that order), `ORDER_ALREADY_CAPTURED` with nothing paid, `MAX_NUMBER_OF_PAYMENT_ATTEMPTS_EXCEEDED`,
 `ORDER_EXPIRED`, `ORDER_COMPLETED_OR_VOIDED` with the order unpaid, and an order that is gone.
@@ -919,6 +921,10 @@ the webhooks registered on the live deployment:
   `startOnPage` requires `shown: { processor, totalCents }` (the page's) and refuses a different `processor` or
   `amountCents` with code `quote_changed`, so drop the app's own processor comparison. `onPageStartArgs` validates the
   action's arguments. `start` / `startScheduleCheckout` take `shown` too, for the fallback's redirect.
+- **`completeReturn` counts per checkout, once the token is found to be one.** A token no checkout has (or had) is answered
+  null at once, without asking PayPal and without using anyone's limit, so made-up tokens can't use up the return page's
+  budget. The PayPal orders an on-page checkout moved on from are kept in a new component table (`formerOrders`, 30 days),
+  which answers an old order's token; orders replaced before the upgrade are answered null instead.
 - **`cardProcessorFor(amount, { coverFee })`** now gives `quote`'s answer. It used to compare the processors' cuts of the
   amount alone, so with the fee covered it could pick Stripe where `quote` picks PayPal (93 amounts between $20.13 and
   $21.72 at 2.9% + 30¢ against 1.99% + 49¢). Pass `coverFee` when the payer covers it; `feeCents` is then each gross-up.

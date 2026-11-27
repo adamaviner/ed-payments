@@ -9,6 +9,7 @@ import { stripe } from '../core/stripe.js'
 import type { Payments, RunQueryCtx, Who } from './index.js'
 import type { PaypalHistory } from './paypalHistory.js'
 import { giveUpPaypalCharge } from './paypalVault.js'
+import { completeReturn } from './hosted.js'
 import { findIntent, settleIntent } from './saved.js'
 
 const processor = v.union(v.literal('stripe'), v.literal('paypal'))
@@ -305,8 +306,8 @@ export function publicApi<C extends GenericValidator>(p: Payments<C>) {
     completeReturn: actionGeneric({
       args: { processor, token: v.string() },
       handler: async (ctx, a): Promise<{ status: string; purpose: string; ref: { type: string; id: string }; declined?: true; reordered?: true } | null> => {
-        await p.takeLimits(ctx, 'return', `token:${a.token.slice(0, 80)}`, 4)
-        const r = await p.completeReturn(ctx, a)
+        // Counted once the token is a checkout's, per checkout: a token no checkout has (had) asks nothing of a processor and costs no one.
+        const r = await completeReturn(p, ctx, a, { limit: (checkoutId) => p.takeLimits(ctx, 'return', `checkout:${checkoutId}`, 4) })
         return r && { status: r.status, purpose: r.purpose, ref: r.ref, ...(r.declined ? { declined: r.declined } : {}), ...(r.reordered ? { reordered: r.reordered } : {}) }
       },
     }),

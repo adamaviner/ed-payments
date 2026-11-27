@@ -835,6 +835,16 @@ describe('on-page payments (made at the payer’s press on the app’s own form)
     pp.refuse()
     const newOrder = (await status(first.checkoutId)).processorCheckoutId!
     expect(newOrder).not.toBe(oldOrder)
+    const oldReads = () => pp.calls.filter((x) => x.method === 'GET' && x.path === `/v2/checkout/orders/${oldOrder}`).length
+    const before = oldReads()
+    expect(await t.action(api.payments.completeReturn, { processor: 'paypal', token: oldOrder })).toEqual({
+      status: 'pending',
+      purpose: 'order',
+      ref: { type: 'offering', id: 'o1' },
+      declined: true,
+      reordered: true,
+    })
+    expect(oldReads()).toBe(before)
     expect(await onPage(t, { processor: 'paypal', method: 'card', replaces: first.checkoutId })).toMatchObject({ checkoutId: first.checkoutId, reused: true, onPage: { orderId: newOrder } })
     expect(await post('/paypal/webhook', pp.approve(newOrder))).toEqual({ status: 200, text: 'handled' })
     expect((await status(first.checkoutId)).status).toBe('paid')

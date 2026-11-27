@@ -176,6 +176,7 @@ export const reorder = mutation({
     const c = await loadCheckout(ctx, id)
     const live = c.captureClaimedAt !== undefined && now - c.captureClaimedAt < CAPTURE_CLAIM_MS
     if (c.status !== 'pending' || c.kind !== 'onPage' || c.processor !== 'paypal' || live) return { outcome: 'already_handled' as const, status: c.status }
+    if (c.processorCheckoutId) await ctx.db.insert('formerOrders', { checkoutId: c._id, orderId: c.processorCheckoutId })
     await ctx.db.patch(c._id, { processorCheckoutId, paypalDeclinedAt: undefined, captureClaimedAt: undefined })
     return { outcome: 'reordered' as const }
   },
@@ -614,6 +615,20 @@ export const byProcessorId = query({
       .query('checkouts')
       .withIndex('by_processorCheckoutId', (q) => q.eq('processorCheckoutId', processorCheckoutId))
       .first()
+    return c ? view(c) : null
+  },
+})
+
+/** The checkout that had this PayPal order before it moved on to a new one (reorder), if any. */
+export const byFormerOrder = query({
+  args: { orderId: v.string() },
+  returns: nullable,
+  handler: async (ctx, { orderId }) => {
+    const former = await ctx.db
+      .query('formerOrders')
+      .withIndex('by_orderId', (q) => q.eq('orderId', orderId))
+      .first()
+    const c = former ? await ctx.db.get(former.checkoutId) : null
     return c ? view(c) : null
   },
 })

@@ -150,14 +150,31 @@ describe('adminApi', () => {
 })
 
 describe('publicApi', () => {
-  test('completeReturn is rate-limited per token (or signed-in user) and in all', async () => {
+  test('completeReturn is rate-limited per checkout (or signed-in user) and in all', async () => {
     const t = createTest()
-    for (let i = 0; i < 12; i++) expect(await t.action(api.payments.completeReturn, { processor: 'stripe', token: 'cs_nothing' })).toBeNull()
-    await expect(t.action(api.payments.completeReturn, { processor: 'stripe', token: 'cs_nothing' })).rejects.toThrow(/Too many/)
-    const user = t.withIdentity({ subject: 'user-1' })
-    for (let i = 0; i < 8; i++) await user.action(api.payments.completeReturn, { processor: 'stripe', token: `cs_${i}` })
+    const tokenOf = async (email: string) => {
+      const { checkoutId } = await t.action(api.shop.buy, { processor: 'stripe', method: 'card', email })
+      return (await t.query(api.shop.status, { id: checkoutId }))!.processorCheckoutId!
+    }
+    const [a, b] = [await tokenOf('ana@example.org'), await tokenOf('bo@example.org')]
+    for (let i = 0; i < 12; i++) expect(await t.action(api.payments.completeReturn, { processor: 'stripe', token: a })).toMatchObject({ status: 'pending' })
+    await expect(t.action(api.payments.completeReturn, { processor: 'stripe', token: a })).rejects.toThrow(/Too many/)
+    for (let i = 0; i < 8; i++) await t.action(api.payments.completeReturn, { processor: 'stripe', token: b })
     // 20 a minute for everyone together (the test app's 5, times four for the return page).
-    await expect(user.action(api.payments.completeReturn, { processor: 'stripe', token: 'cs_more' })).rejects.toThrow(/right now/)
+    await expect(t.withIdentity({ subject: 'user-1' }).action(api.payments.completeReturn, { processor: 'stripe', token: b })).rejects.toThrow(/right now/)
+  })
+
+  test('a token no checkout has (or had) is answered null at once: PayPal isn’t asked and no one’s limit is used', async () => {
+    const t = createTest()
+    for (let i = 0; i < 40; i++) {
+      expect(await t.action(api.payments.completeReturn, { processor: 'paypal', token: `5O190127TN364715${i}` })).toBeNull()
+      expect(await t.action(api.payments.completeReturn, { processor: 'stripe', token: `cs_made_up_${i}` })).toBeNull()
+    }
+    expect(pp.calls.filter((c) => c.path.startsWith('/v2/checkout/orders'))).toHaveLength(0)
+    const { checkoutId } = await t.action(api.shop.buy, { processor: 'stripe', method: 'card' })
+    const sessionId = (await t.query(api.shop.status, { id: checkoutId }))!.processorCheckoutId!
+    await stripe.pay(sessionId)
+    expect(await t.action(api.payments.completeReturn, { processor: 'stripe', token: sessionId })).toMatchObject({ status: 'paid' })
   })
 
   test('quoteInputs gives the page the deployment’s fee rates and card processors, so the page quotes as payments.quote does', async () => {
@@ -335,12 +352,24 @@ describe('worker and crons', () => {
 describe('rate limits on the saved-method entries', () => {
   // One row per limited entry: the calls the test app allows a payer (its limit of 3, times the entry's scale), then refused.
   const limited = /Too many tries|right now/
+  // The return page counts per checkout, so its row returns to one real checkout (a made-up token counts nothing).
+  const tokens = new WeakMap<object, Promise<string>>()
+  const tokenFor = (t: ReturnType<typeof createTest>) => {
+    const made =
+      tokens.get(t) ??
+      t
+        .action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'u1@example.org' })
+        .then(async ({ checkoutId }) => (await t.query(api.shop.status, { id: checkoutId }))!.processorCheckoutId!)
+    tokens.set(t, made)
+    return made
+  }
   const cases: [string, number, (t: ReturnType<typeof createTest>) => Promise<unknown>][] = [
     ['savedMethods', 12, (t) => t.action(api.bids.methods, { user: 'u1' })],
     ['verifyMethodOwner', 12, (t) => t.action(api.bids.verify, { user: 'u1', paymentMethodId: 'pm_nobody' })],
     ['removeSavedMethod', 3, (t) => t.action(api.bids.remove, { user: 'u1', paymentMethodId: 'pm_nobody' })],
     ['changeScheduleMethod', 3, (t) => t.action(api.monthly.changeMethod, { scheduleId: 'nothing', paymentMethodId: 'pm_nobody' })],
     ['startOnPage', 3, (t) => t.action(api.give.onPage, { processor: 'stripe', method: 'card', email: 'u1@example.org' })],
+    ['completeReturn', 12, async (t) => await t.action(api.payments.completeReturn, { processor: 'stripe', token: await tokenFor(t) })],
   ]
   test.each(cases)('%s is limited per payer', async (_name, allowed, call) => {
     const t = createTest()
