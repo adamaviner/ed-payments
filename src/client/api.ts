@@ -4,6 +4,7 @@
 //   publicApi(): the buyer-facing return page, rate-limited
 import { actionGeneric, internalActionGeneric, internalMutationGeneric, mutationGeneric, paginationOptsValidator, queryGeneric } from 'convex/server'
 import { ConvexError, v, type GenericValidator } from 'convex/values'
+import type { QuoteInputs } from '../core/fees.js'
 import { stripe } from '../core/stripe.js'
 import type { Payments, RunQueryCtx, Who } from './index.js'
 import type { PaypalHistory } from './paypalHistory.js'
@@ -288,6 +289,12 @@ export function adminApi<C extends GenericValidator>(p: Payments<C>, o: AdminApi
 
 export function publicApi<C extends GenericValidator>(p: Payments<C>) {
   return {
+    /**
+     * What OnPagePayment quotes with: the deployment's fee rates and the processors that take a card, the inputs
+     * payments.quote uses, so the page shows the total and card fields the server will start. No rate limit: it reads
+     * no table and asks no processor, and Convex serves every caller the same cached answer.
+     */
+    quoteInputs: queryGeneric({ args: {}, handler: async (): Promise<QuoteInputs> => p.quoteInputs() }),
     /**
      * The page the buyer comes back to: `token` is Stripe's session_id (or payment_intent) or PayPal's
      * token. Settles the checkout if the processor says it's paid and the webhook hasn't arrived;

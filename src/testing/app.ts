@@ -86,6 +86,9 @@ payments.registerRoutes(http, {
 const record = async (ctx: { db: { insert: (table: 'calls', doc: { name: string; args: unknown }) => Promise<unknown> } }, name: string, args: unknown) =>
   void (await ctx.db.insert('calls', { name, args }))
 
+/** What the payer's page showed at the press (OnPagePayment's start args), for the server to check. */
+const shown = v.object({ processor: v.union(v.literal('stripe'), v.literal('paypal')), totalCents: v.number() })
+
 const startArgs = {
   processor: v.union(v.literal('stripe'), v.literal('paypal')),
   method: v.union(v.literal('card'), v.literal('ach'), v.literal('paypal')),
@@ -369,6 +372,7 @@ export const defined = app.defineModules({
         replaces: v.optional(v.string()),
         anchorDay: v.optional(v.number()),
         note: v.optional(v.string()),
+        shown: v.optional(shown),
       },
       handler: async (ctx, a) =>
         await payments.startScheduleCheckout(ctx, {
@@ -386,6 +390,7 @@ export const defined = app.defineModules({
           cancelPath: '/donate',
           ui: a.ui,
           replaces: a.replaces,
+          shown: a.shown,
         }),
     }),
     update: app.mutation({
@@ -439,6 +444,7 @@ export const defined = app.defineModules({
         email: v.optional(v.string()),
         gift: v.optional(v.string()),
         donor: v.optional(v.string()),
+        shown: v.optional(shown),
       },
       handler: async (ctx, a): Promise<StartedOnPage & { scheduleId?: string }> =>
         await payments.startOnPage(ctx, {
@@ -453,6 +459,7 @@ export const defined = app.defineModules({
           cancelPath: '/donate',
           context: {},
           replaces: a.replaces,
+          shown: a.shown ?? { processor: a.processor, totalCents: a.amountCents ?? 2500 },
           ...(a.monthly ? { schedule: { owner: { type: 'donor', id: a.donor ?? 'd1' } } } : {}),
         }),
     }),

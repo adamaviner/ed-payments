@@ -2,13 +2,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { OnPagePayment as OnPage, StartedOnPage } from '../client/index.js'
+import { DEFAULT_FEE_RATES, feeRates, type QuoteInputs } from '../core/fees.js'
 import { forgetScripts, paypalSdkUrl, STRIPE_JS } from './embedded.js'
 import { OnPagePayment, type OnPagePaymentTab, type OnPageStartArgs, type RetryStarted } from './onPagePayment.js'
-import type { CompleteReturnRef } from './types.js'
+import type { CompleteReturnRef, QuoteInputsRef } from './types.js'
 import { PAYPAL_CARD_PAY_NAMESPACE, paypalCardPaySdkUrl } from './vault.js'
 
 const capture = vi.fn<(a: unknown) => Promise<{ status: string; declined?: true; reordered?: true } | null>>()
-vi.mock('convex/react', () => ({ useAction: () => capture }))
+const served: { inputs: QuoteInputs | undefined } = { inputs: undefined }
+vi.mock('convex/react', () => ({ useAction: () => capture, useQuery: () => served.inputs }))
 
 type StripeError = { message: string }
 type Made = { options: Record<string, unknown>; updates: unknown[]; handlers: Record<string, (e: unknown) => void>; destroyed: boolean }
@@ -28,6 +30,7 @@ let cardFields: CardOptions[]
 let calls: string[]
 const confirmPayment = vi.fn<(o: { clientSecret: string }) => Promise<{ error?: StripeError; paymentIntent?: { id?: string; status: string } }>>()
 const completeReturn = 'completeReturn' as unknown as CompleteReturnRef
+const quoteInputs = 'quoteInputs' as unknown as QuoteInputsRef
 const win = () => window as unknown as Record<string, unknown>
 
 beforeEach(() => {
@@ -38,6 +41,7 @@ beforeEach(() => {
   cardFields = []
   calls = []
   capture.mockReset()
+  served.inputs = { fees: feeRates(FEES), cardProcessors: ['stripe', 'paypal'] }
   vi.spyOn(document.head, 'appendChild').mockImplementation(<T extends Node>(node: T): T => {
     if (node instanceof HTMLScriptElement) scripts.push(node)
     return node
@@ -117,7 +121,7 @@ const TABS: OnPagePaymentTab[] = [
   { method: 'ach', label: 'Bank', submitLabel: 'Give $25 by bank', hint: 'Save $0.53 with bank' },
   { method: 'paypal', label: 'PayPal', submitLabel: 'Give $25 with PayPal' },
 ]
-/** PayPal's card rate cheaper than Stripe's above about $21 (1.99% + 49¢ against 2.9% + 30¢). */
+/** The server's rates (publicApi().quoteInputs): PayPal's card rate cheaper than Stripe's above about $21 (1.99% + 49¢ against 2.9% + 30¢). */
 const FEES = { paypal: { card: { basisPoints: 199, fixedCents: 49, capCents: null } } }
 const stripeStarted = (n: number): StartedOnPage => ({
   checkoutId: `co_${n}`,
@@ -131,7 +135,7 @@ const props = (start: (a: OnPageStartArgs) => Promise<StartedOnPage>) => ({
   stripePublishableKey: 'pk_test_1',
   paypalClientId: 'client-1',
   completeReturn,
-  fees: FEES,
+  quoteInputs,
   start,
 })
 
@@ -424,4 +428,54 @@ test('picker: a press on another tab after a decline passes the checkout the las
   await waitFor(() => expect(buttons).toHaveLength(1))
   await act(async () => expect(await buttons[0].createOrder()).toBe('ORDER3'))
   expect(calls.filter((c) => c.startsWith('start'))).toEqual(['start card stripe -', 'start ach stripe co_1', 'start paypal paypal co_2'])
+})
+
+test('picker: the page quotes with the server’s rates (quoteInputs): no fields before they come, and new rates move the card fields', async () => {
+  const start = vi.fn<(a: OnPageStartArgs) => Promise<StartedOnPage>>()
+  served.inputs = undefined
+  const { rerender } = render(<OnPagePayment {...props(start)} amountCents={5_000} tabs={TABS} />)
+  await act(async () => {})
+  expect(screen.getByText('Loading…')).toBeTruthy()
+  expect(scripts).toHaveLength(0)
+  served.inputs = { fees: feeRates(FEES), cardProcessors: ['stripe', 'paypal'] }
+  rerender(<OnPagePayment {...props(start)} amountCents={5_000} tabs={TABS} />)
+  await finish(paypalCardPaySdkUrl('client-1'))
+  await waitFor(() => expect(cardFields).toHaveLength(1))
+  served.inputs = { fees: DEFAULT_FEE_RATES, cardProcessors: ['stripe', 'paypal'] }
+  rerender(<OnPagePayment {...props(start)} amountCents={5_000} tabs={TABS} />)
+  await finish(STRIPE_JS)
+  await waitFor(() => expect(made).toHaveLength(1))
+  expect(made[0].options).toMatchObject({ amount: 5_000 })
+  served.inputs = { fees: feeRates(FEES), cardProcessors: ['stripe'] }
+  rerender(<OnPagePayment {...props(start)} amountCents={5_000} tabs={TABS} />)
+  await act(async () => {})
+  expect(made).toHaveLength(1)
+  expect(cardFields).toHaveLength(1)
+})
+
+test('picker: each press tells the app’s start the total the page showed and whose fields, for the server to check; the fallback’s too', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const args: OnPageStartArgs[] = []
+  const start = vi.fn((a: OnPageStartArgs) => {
+    args.push(a)
+    return Promise.resolve(a.method === 'paypal' ? paypalStarted(args.length) : stripeStarted(args.length))
+  })
+  const startRedirect = vi.fn((a: OnPageStartArgs) => {
+    args.push(a)
+    return Promise.resolve({ checkoutId: 'co_9', redirectUrl: 'https://www.paypal.com/checkoutnow?token=ORDER9' })
+  })
+  confirmPayment.mockImplementation(async () => ({ error: { message: 'Your card was declined.' } }))
+  render(<OnPagePayment {...props(start)} amountCents={1_000} coverFee tabs={TABS} startRedirect={startRedirect} leave={vi.fn()} />)
+  await finish(STRIPE_JS)
+  await press(await enabled('Give $25'))
+  fireEvent.click(screen.getByRole('tab', { name: /Bank/ }))
+  await press(await enabled('Give $25 by bank'))
+  fireEvent.click(screen.getByRole('tab', { name: 'PayPal' }))
+  await finish(paypalSdkUrl('client-1'), 'error')
+  await press(await screen.findByRole('button', { name: 'Pay on PayPal’s site instead' }))
+  expect(args).toEqual([
+    { method: 'card', processor: 'stripe', totalCents: 1_061, replaces: undefined },
+    { method: 'ach', processor: 'stripe', totalCents: 1_009, replaces: 'co_1' },
+    { method: 'paypal', processor: 'paypal', totalCents: 1_061, replaces: 'co_2' },
+  ])
 })

@@ -122,6 +122,15 @@ export function compareProcessingFees(netCents: number, covered: boolean, schedu
   return { cardFeeCents, achFeeCents, achSavingsCents: Math.max(0, cardFeeCents - achFeeCents), steerToAch: isLargeTransaction(cardTotalCents, thresholdCents) }
 }
 
+/**
+ * What quote needs besides the payment: the app's fee rates and the processors that take a card (those the deployment
+ * has keys for). The server's payments.quoteInputs(); publicApi().quoteInputs hands the same to the page.
+ */
+export interface QuoteInputs {
+  fees: FeeRates
+  cardProcessors: Processor[]
+}
+
 export interface QuoteArgs {
   /** What the thing costs, before any fee the payer covers. */
   amountCents: number

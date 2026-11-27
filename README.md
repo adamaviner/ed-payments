@@ -47,7 +47,7 @@ export const payments = definePayments(components.payments, {
 })
 
 export const { sweep, reconcile, cleanup, issuesDigest, charge, schedules } = payments.worker() // schedules: only with schedules
-export const { completeReturn, cancelCheckout } = payments.publicApi()
+export const { completeReturn, cancelCheckout, quoteInputs } = payments.publicApi() // quoteInputs: for OnPagePayment
 ```
 
 Two calls, not one: the references in `withCallbacks` name the app's own modules, this one included,
@@ -240,25 +240,28 @@ merely opening forms use up a payer's tries.
   the bid) didn't happen, so say so and let the payer finish with it; `savedMethods` lists it.
 
 **The whole payment step: `OnPagePayment`.** The tabs, the fields and the presses of an app's own form in one
-component, built from the pieces below. The app gives the tabs it allows and their words, the amount, its fee rates
-(the `fees` it gives `definePayments`) and two actions; the component does the rest:
+component, built from the pieces below. The app gives the tabs it allows and their words, the amount, its `quoteInputs`
+(from `publicApi()`) and two actions; the component does the rest:
 
 - **Tabs** for the methods in `tabs` (`'card' | 'ach' | 'paypal'`), in that order, each with the app's `label`,
   `submitLabel`, `note` and a `hint` shown in the tab (e.g. "Save $0.53 with bank"). A tab whose processor has no key
   (`stripePublishableKey`, `paypalClientId`) isn't shown. `method` / `onMethodChange` let the app keep the tab.
-- **The card fields** are the processor `quote({ amountCents, method: 'card', coverFee }, feeRates(fees))` gives among
-  the processors with keys, so the page and the server's `payments.quote` agree. Crossing the price line swaps
+- **The card fields** are the processor `quote({ amountCents, method: 'card', coverFee }, fees, { cardProcessors })` gives
+  with the server's own inputs (`quoteInputs`: the rates given to `definePayments` and the processors with keys), so the
+  page and `payments.quote` work from one copy of the rates. The fields show once those have come (one query, followed
+  as it changes). Crossing the price line swaps
   Stripe's Payment Element for PayPal's card fields (or back), which clears a half-typed card. Stripe's form shows the
   quote's total for the tab; the bank tab changes the same form in place, as do `saveForLater` and the amount.
 - **PayPal's tab** is PayPal's own button. Its `createOrder` calls the app's `start`, so nothing is made before its press
   either; a decline (including PayPal's "declined, reordered") is said under it, and its next press starts again.
-- **`start({ method, processor, replaces })`** is the app's action around `payments.startOnPage`, returning
-  `StartedOnPage`. The component keeps the `checkoutId` the last press got and passes it as `replaces`; the app keeps
-  nothing. The server prices with `payments.quote` for `method` and should refuse a `processor` that differs (the page's
-  rates are out of date): the page says what it throws.
+- **`start({ method, processor, totalCents, replaces })`** is the app's action around `payments.startOnPage`, returning
+  `StartedOnPage` (`onPageStartArgs` validates its arguments). The component keeps the `checkoutId` the last press got and
+  passes it as `replaces`; the app keeps nothing. The server prices with `payments.quote` for `method` and passes the
+  page's `processor` and `totalCents` as `shown`: `startOnPage` refuses, with code `quote_changed` and a sentence the page
+  shows, a price or processor the payer wasn't shown.
 - **Fallback.** When Stripe.js or PayPal's script is slow or fails, the payer is offered "Pay on Stripe's site instead";
-  its press calls the app's `startRedirect({ method, processor, replaces })`, which starts the same payment with
-  `ui: 'redirect'` and `replaces` (`payments.start`, or `startScheduleCheckout` for a schedule's first payment), and goes to
+  its press calls the app's `startRedirect({ method, processor, totalCents, replaces })`, which starts the same payment with
+  `ui: 'redirect'`, `replaces` and `shown` (`payments.start`, or `startScheduleCheckout` for a schedule's first payment), and goes to
   its `redirectUrl` (`leave`, default a full page load). Nothing is started until that press.
 - **Look.** `appearance` and `paypalStyle` from `usePageTheme`, `paypalButtonStyle` for PayPal's button, and
   `classNames` (`root`, `tabList`, `tab`, `selectedTab`, `hint`, `panel`, `fallback`) added to the library's own.
@@ -281,11 +284,11 @@ const theme = usePageTheme(COLORS)
   ]}
   amountCents={amountCents}
   coverFee={coverFee}
-  fees={FEES} // the same rates as definePayments
+  quoteInputs={api.payments.quoteInputs} // the server's rates and card processors
   saveForLater={monthly}
   payer={{ name, email }}
-  start={(a) => startDonation({ ...form, ...a })} // payments.startOnPage(ctx, { ..., replaces: a.replaces })
-  startRedirect={(a) => startDonationRedirect({ ...form, ...a })} // the same payment with ui: 'redirect' and replaces (startScheduleCheckout when monthly)
+  start={(a) => startDonation({ ...form, ...a })} // payments.startOnPage(ctx, { ..., replaces: a.replaces, shown: a })
+  startRedirect={(a) => startDonationRedirect({ ...form, ...a })} // the same payment with ui: 'redirect', replaces and shown (startScheduleCheckout when monthly)
   appearance={theme?.stripe}
   paypalStyle={theme?.paypal}
 />
@@ -728,6 +731,7 @@ AGENTS.md      the rules for apps that use it (shipped in the package)
 | `start(ctx, args)`                                                                                    | action                   | `{ checkoutId, redirectUrl }`; `ui: 'embedded'`: `{ checkoutId, embedded }`; `ui: 'onPage'`: `{ checkoutId, onPage, reused }` (below). Rate-limited.                                                                                                                                                                  |
 | `startOnPage(ctx, args)`                                                                              | action                   | `{ checkoutId, onPage, reused, scheduleId? }`: the on-page start for a whole attempt, a one-off or (`schedule`) a schedule's first payment (below). Rate-limited.                                                                                                                                                     |
 | `quote({ amountCents, method, coverFee })`                                                            | any                      | `{ processor, method, amountCents, feeCents, totalCents }` at the app's rates, a card to the cheaper processor this deployment has keys for (core's `quote`).                                                                                                                                                         |
+| `quoteInputs()`                                                                                       | any                      | `{ fees, cardProcessors }`: what `quote` prices with; `publicApi().quoteInputs` serves it to the page.                                                                                                                                                                                                                |
 | `cancel(ctx, checkoutId, { limitKey? })`                                                              | action                   | Closes an unpaid hosted or on-page checkout the buyer won't use (Edit); gives their start back. `{ status }`, or null.                                                                                                                                                                                                |
 | `setupPaymentMethod(ctx, { owner, payer, methods? })`                                                 | action                   | `{ clientSecret, stripeCustomerId }`; call it on submit, from `StripeSaveMethod`'s `createSetupIntent` (`methods: ['ach']`: bank accounts only). Rate-limited.                                                                                                                                                        |
 | `setupPaypalMethod(ctx, { owner, payer, kind, description? })`                                        | action                   | `{ setupTokenId, clientId }` for `PaypalCardFields` (`kind: 'card'`) or `PaypalSaveButton` (`'paypal'`). Rate-limited.                                                                                                                                                                                                |
@@ -775,7 +779,7 @@ new order. That covers a card declined in Card Fields (PayPal answers the captur
 `DECLINED`, then takes no other card on that order), `ORDER_ALREADY_CAPTURED` with nothing paid, `MAX_NUMBER_OF_PAYMENT_ATTEMPTS_EXCEEDED`,
 `ORDER_EXPIRED`, `ORDER_COMPLETED_OR_VOIDED` with the order unpaid, and an order that is gone.
 
-**`startOnPage` and the chain of presses.** `startOnPage(ctx, { ...start's args without ui, schedule? })` is the on-page start
+**`startOnPage` and the chain of presses.** `startOnPage(ctx, { ...start's args without ui, shown, schedule? })` is the on-page start
 for a whole attempt to pay for one thing. The app keeps one `ref` (and `purpose`) for the attempt, e.g. its pending
 donation; with `schedule: { owner, anchorDay?, stripeCustomerId? }` the press is a schedule's first payment (as
 `startScheduleCheckout`, with the press's ref, description, payer, amount and context), and `scheduleId` comes back.
@@ -786,7 +790,10 @@ closed (here and at Stripe; a starting schedule of theirs ends without a callbac
 as `refund_needed` ("This was already paid by another payment."), as does one on a checkout the buyer cancelled themselves
 (`cancel`, Edit) even if a later press named it, so the app hears one `paid` per attempt and learns the
 amount, method and (from `scheduleCharged` / `scheduleChanged`) the frequency from the callbacks. Price with `quote` on the
-server before the press; the page shows the same quote from core's `quote` with the same rates. The starts of the checkouts
+server at the press; the page quotes with the same inputs (`quoteInputs`), and `shown` (the page's `processor` and
+`totalCents`, required) makes the start refuse, with code `quote_changed`, before anything is counted or asked of a
+processor, unless `processor` and `amountCents` are what the payer was shown. `start` and `startScheduleCheckout` take
+`shown` too (the fallback's redirect). The starts of the checkouts
 the chain closes stay counted against the payer's start limit for its window (a press closed by a later press gives its start back).
 
 `adminApi` functions take an optional `auth` argument, passed to `authorize.admin` as it came (for apps
@@ -906,6 +913,12 @@ the webhooks registered on the live deployment:
 - **`quote`** (core, and `payments.quote` with the deployment's rates and keys) replaces app-side processor routing and
   cover-the-fee totals (ed-schedule's `quoteDonation` / `cardProcessorFor`, ed-market's `checkoutProcessorFor` /
   `bidCardProcessorFor`). `compareProcessingFees` stays for the bank-saving hint.
+- **`OnPagePayment` quotes with the server's rates, and the server checks the total the payer saw** (breaking for code
+  written against main since #18; nothing released had it). The `fees` prop is gone: export `quoteInputs` from
+  `publicApi()` and pass `quoteInputs={api.payments.quoteInputs}`. The start args (`OnPageStartArgs`) carry `totalCents`;
+  `startOnPage` requires `shown: { processor, totalCents }` (the page's) and refuses a different `processor` or
+  `amountCents` with code `quote_changed`, so drop the app's own processor comparison. `onPageStartArgs` validates the
+  action's arguments. `start` / `startScheduleCheckout` take `shown` too, for the fallback's redirect.
 - **`cardProcessorFor(amount, { coverFee })`** now gives `quote`'s answer. It used to compare the processors' cuts of the
   amount alone, so with the fee covered it could pick Stripe where `quote` picks PayPal (93 amounts between $20.13 and
   $21.72 at 2.9% + 30¢ against 1.99% + 49¢). Pass `coverFee` when the payer covers it; `feeCents` is then each gross-up.

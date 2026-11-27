@@ -7,15 +7,15 @@
 // The app gives the words (each tab's label, button and note, a hint such as what a bank account saves) and the look
 // (classNames over the library's defaults, the processors' frames styled from usePageTheme).
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
-import { useAction } from 'convex/react'
-import { feeRates, quote, type FeeRatesInput } from '../core/fees.js'
+import { useAction, useQuery } from 'convex/react'
+import { quote, type QuoteInputs } from '../core/fees.js'
 import type { Method, Processor } from '../core/types.js'
 import type { OnPagePayment as OnPage, StartedOnPage, StartedRedirect } from '../client/index.js'
 import { loadScript, paypalSdkUrl, useReportLoad, useSlow, type Load } from './embedded.js'
 import { errorMessage } from './errors.js'
 import { useLatest, useOneAtATime } from './hooks.js'
 import { StripeOnPagePayment, StripeRetryPayment, WRONG_PROCESSOR, type Payer, type RetryPaymentOutcome, type StripeAppearance } from './stripe.js'
-import type { CompleteReturnRef } from './types.js'
+import type { CompleteReturnRef, QuoteInputsRef } from './types.js'
 import { Button, cn, ErrorNote } from './ui.js'
 import { PaypalOnPagePayment, type PaypalFieldStyle } from './vault.js'
 
@@ -31,10 +31,15 @@ export interface OnPagePaymentTab {
   hint?: ReactNode
 }
 
-/** What the app's start is told at a press: the tab, the processor the page shows (the quote's for a card), and the checkout the last press started. */
+/**
+ * What the app's start is told at a press: the tab, the processor whose fields the page shows (the quote's for a card),
+ * the total it showed, and the checkout the last press started. Pass processor and totalCents to startOnPage as `shown`
+ * (the server refuses a price that isn't the one shown); `onPageStartArgs` from '@earthdance/payments' validates them.
+ */
 export interface OnPageStartArgs {
   method: Method
   processor: Processor
+  totalCents: number
   replaces?: string
 }
 
@@ -84,15 +89,18 @@ export interface NewOnPagePaymentProps extends Shared {
   /** What is paid for, before a fee the payer covers; the fields show the quote's total. */
   amountCents: number
   coverFee?: boolean
-  /** The fee rates given to definePayments (its `fees`), so the page quotes as the server does. */
-  fees?: FeeRatesInput
+  /**
+   * The app's `quoteInputs` (from payments.publicApi()): the server's fee rates and card processors, so the page quotes
+   * as payments.quote does from one copy of them. The fields show once they have come.
+   */
+  quoteInputs: QuoteInputsRef
   /** A schedule's first payment: the method is saved for the next ones. Switching keeps a typed Stripe card. */
   saveForLater?: boolean
   /** The payer's name and email from the app's form, not asked again. */
   payer?: Payer
   /**
-   * The app's action around payments.startOnPage, priced on the server with payments.quote for this method (the
-   * processor must be the one given). Called only at a press, with the checkout the last press started as replaces.
+   * The app's action around payments.startOnPage, priced on the server with payments.quote for this method, passing the
+   * processor and total the page showed as `shown`. Called only at a press, with the checkout the last press started as replaces.
    */
   start: (a: OnPageStartArgs) => Promise<StartedOnPage>
   /** The same payment as a redirect (payments.start), offered when a processor's script won't load or is slow. */
@@ -132,13 +140,13 @@ function allowedTabs(p: OnPagePaymentProps): OnPagePaymentTab[] {
   })
 }
 
-/** The card processor for the amount, as payments.quote gives it; an amount that isn't one yet keeps the last answer. */
-function useCardProcessor(p: OnPagePaymentProps): Processor {
-  const cardProcessors = (['stripe', 'paypal'] as const).filter((x) => (x === 'stripe' ? p.stripePublishableKey : p.paypalClientId))
+/** The card processor for the amount, as payments.quote gives it from the server's inputs; an amount that isn't one yet keeps the last answer. */
+function useCardProcessor(p: OnPagePaymentProps, inputs: QuoteInputs | null): Processor {
+  const cardProcessors = (inputs?.cardProcessors ?? []).filter((x) => (x === 'stripe' ? p.stripePublishableKey : p.paypalClientId))
   let now: Processor | null = null
-  if (!p.retry && cardProcessors.length && Number.isInteger(p.amountCents) && p.amountCents > 0) {
+  if (!p.retry && inputs && cardProcessors.length && Number.isInteger(p.amountCents) && p.amountCents > 0) {
     try {
-      now = quote({ amountCents: p.amountCents, method: 'card', coverFee: !!p.coverFee }, feeRates(p.fees), { cardProcessors }).processor
+      now = quote({ amountCents: p.amountCents, method: 'card', coverFee: !!p.coverFee }, inputs.fees, { cardProcessors }).processor
     } catch {
       now = null
     }
@@ -149,9 +157,9 @@ function useCardProcessor(p: OnPagePaymentProps): Processor {
 }
 
 /** What the payer is charged with this method: the quote's total. */
-function totalFor(p: NewOnPagePaymentProps, method: Method, processor: Processor): number {
+function totalFor(p: NewOnPagePaymentProps, inputs: QuoteInputs, method: Method, processor: Processor): number {
   try {
-    return quote({ amountCents: p.amountCents, method, coverFee: !!p.coverFee }, feeRates(p.fees), { cardProcessors: [processor] }).totalCents
+    return quote({ amountCents: p.amountCents, method, coverFee: !!p.coverFee }, inputs.fees, { cardProcessors: [processor] }).totalCents
   } catch {
     return p.amountCents
   }
@@ -166,12 +174,22 @@ const TAB = 'flex flex-1 flex-col items-center gap-0.5 rounded-md px-3 py-1.5 te
  * the last one started as `replaces`. If a script won't load, the payer is offered the processor's page (startRedirect).
  */
 export function OnPagePayment(props: OnPagePaymentProps) {
+  return props.retry ? <Picker props={props} inputs={null} /> : <NewPicker props={props} />
+}
+
+/** A new payment quotes with the server's inputs, fetched once and followed as they change. */
+function NewPicker({ props }: { props: NewOnPagePaymentProps }) {
+  const inputs = useQuery(props.quoteInputs, {})
+  return <Picker props={props} inputs={inputs ?? null} />
+}
+
+function Picker({ props, inputs }: { props: OnPagePaymentProps; inputs: QuoteInputs | null }) {
   const { classNames: c = {}, onMethodChange } = props
   const tabs = allowedTabs(props)
   const [chosen, setChosen] = useState<Method | undefined>(props.method)
   const wanted = props.method ?? chosen
   const tab = tabs.find((t) => t.method === wanted) ?? tabs[0]
-  const cardProcessor = useCardProcessor(props)
+  const cardProcessor = useCardProcessor(props, inputs)
   const lastRef = useRef<string | undefined>(undefined)
   const [load, setLoad] = useState<Load>('loading')
   if (!tab) return null
@@ -206,10 +224,16 @@ export function OnPagePayment(props: OnPagePaymentProps) {
         </div>
       )}
       <div role={tabs.length > 1 ? 'tabpanel' : undefined} className={c.panel}>
-        {props.retry ? <RetryPanel p={props} tab={tab} onLoad={setLoad} /> : <NewPanel p={props} tab={tab} processor={processor} lastRef={lastRef} onLoad={setLoad} />}
+        {props.retry ? (
+          <RetryPanel p={props} tab={tab} onLoad={setLoad} />
+        ) : inputs ? (
+          <NewPanel p={props} inputs={inputs} tab={tab} processor={processor} lastRef={lastRef} onLoad={setLoad} />
+        ) : (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        )}
       </div>
-      {!props.retry && props.startRedirect && (load === 'slow' || load === 'failed') && (
-        <Fallback p={props} method={method} processor={processor} lastRef={lastRef} load={load} className={c.fallback} />
+      {!props.retry && inputs && props.startRedirect && (load === 'slow' || load === 'failed') && (
+        <Fallback p={props} inputs={inputs} method={method} processor={processor} lastRef={lastRef} load={load} className={c.fallback} />
       )}
     </div>
   )
@@ -217,12 +241,14 @@ export function OnPagePayment(props: OnPagePaymentProps) {
 
 function NewPanel({
   p,
+  inputs,
   tab,
   processor,
   lastRef,
   onLoad,
 }: {
   p: NewOnPagePaymentProps
+  inputs: QuoteInputs
   tab: OnPagePaymentTab
   processor: Processor
   lastRef: RefObject<string | undefined>
@@ -230,8 +256,9 @@ function NewPanel({
 }) {
   const latest = useLatest(p.start)
   const { method } = tab
+  const totalCents = totalFor(p, inputs, method, processor)
   const start = async (): Promise<OnPage> => {
-    const started = await latest.current({ method, processor, replaces: lastRef.current })
+    const started = await latest.current({ method, processor, totalCents, replaces: lastRef.current })
     lastRef.current = started.checkoutId
     return started.onPage
   }
@@ -264,7 +291,7 @@ function NewPanel({
     <StripeOnPagePayment
       key="stripe"
       publishableKey={p.stripePublishableKey}
-      amountCents={totalFor(p, method, 'stripe')}
+      amountCents={totalCents}
       methods={[method === 'ach' ? 'ach' : 'card']}
       saveForLater={p.saveForLater}
       payer={p.payer}
@@ -317,6 +344,7 @@ const buttonProps = (p: OnPagePaymentProps, tab: OnPagePaymentTab) => ({ complet
 
 function Fallback({
   p,
+  inputs,
   method,
   processor,
   lastRef,
@@ -324,6 +352,7 @@ function Fallback({
   className,
 }: {
   p: NewOnPagePaymentProps
+  inputs: QuoteInputs
   method: Method
   processor: Processor
   lastRef: RefObject<string | undefined>
@@ -337,7 +366,7 @@ function Fallback({
       if (!p.startRedirect) return
       setError(null)
       try {
-        const started = await p.startRedirect({ method, processor, replaces: lastRef.current })
+        const started = await p.startRedirect({ method, processor, totalCents: totalFor(p, inputs, method, processor), replaces: lastRef.current })
         lastRef.current = started.checkoutId
         go(p.leave, started.redirectUrl)
       } catch (err) {

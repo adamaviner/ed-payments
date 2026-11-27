@@ -23,7 +23,7 @@ import { ProcessorError, isMethodFor, parseTag, tagFor, type Method, type Payer,
 import type { Checkout, CheckoutStatus, EmbeddedPayment, OnPagePayment, Payments, RunActionCtx, StartArgs, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
 import { REUSABLE_INTENT, closeAtProcessor, completeIntentReturn, settleIntent } from './saved.js'
 import { anchorDayOf } from '../core/schedule.js'
-import { PAYPAL_DECLINED, cleanPayer, errorText, sameValue, withParam } from './util.js'
+import { PAYPAL_DECLINED, cleanPayer, errorText, refuseChangedQuote, sameValue, withParam } from './util.js'
 
 const DEFAULT_EXPIRY_MS = 3 * 60 * 60_000
 
@@ -42,6 +42,7 @@ export const STALE_PRESS = 'This payment was changed in another tab or press. Pl
 
 /** @internal start for a one-off: a checkout another press already replaced is followed to the one that replaced it. */
 export async function start(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown>): Promise<StartedRedirect | StartedEmbedded | StartedOnPage> {
+  refuseChangedQuote(a)
   for (let hop = 0; hop < MAX_REPLACED_HOPS; hop++) {
     const r = await begin(p, ctx, a)
     if (!('replacedBy' in r)) return r

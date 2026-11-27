@@ -4,6 +4,7 @@
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { cronJobs } from 'convex/server'
+import { quote } from '../core/fees.js'
 import { definePayments } from './index.js'
 import { app, context, crons, defined, payments, wiring } from '../testing/app.js'
 import { fakePaypal, type FakePaypal } from '../testing/fakePaypal.js'
@@ -159,6 +160,21 @@ describe('publicApi', () => {
     await expect(user.action(api.payments.completeReturn, { processor: 'stripe', token: 'cs_more' })).rejects.toThrow(/right now/)
   })
 
+  test('quoteInputs gives the page the deployment’s fee rates and card processors, so the page quotes as payments.quote does', async () => {
+    const t = createTest()
+    const inputs = await t.query(api.payments.quoteInputs, {})
+    expect(inputs).toEqual({ fees: payments.fees, cardProcessors: ['stripe', 'paypal'] })
+    for (const amountCents of [1_000, 2_013, 2_050, 10_000]) {
+      for (const coverFee of [true, false]) {
+        for (const method of ['card', 'ach', 'paypal'] as const) {
+          expect(quote({ amountCents, method, coverFee }, inputs.fees, { cardProcessors: inputs.cardProcessors })).toEqual(payments.quote({ amountCents, method, coverFee }))
+        }
+      }
+    }
+    const stripeOnly = definePayments(app.components.payments, { app: 'test', context, stripe: () => ({ secretKey: 'sk_test_fake', webhookSecret: 'whsec_fake' }) }).withCallbacks(wiring)
+    expect(stripeOnly.quoteInputs()).toEqual({ fees: stripeOnly.fees, cardProcessors: ['stripe'] })
+  })
+
   test('completeReturn says how it stands and nothing about the payer', async () => {
     const t = createTest()
     const { checkoutId } = await t.action(api.shop.buy, { processor: 'stripe', method: 'card' })
@@ -180,6 +196,38 @@ describe('hardening', () => {
     await user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
     await user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
     await expect(user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'other@example.org' })).rejects.toThrow(/right now/)
+  })
+
+  test('a start is refused when the page showed another total or processor than the server’s, before a limit is counted or a processor asked', async () => {
+    const t = createTest()
+    const quoteChanged = async (call: Promise<unknown>) => {
+      const err = await call.then(
+        () => null,
+        (e: unknown) => e,
+      )
+      expect(err).toBeInstanceOf(ConvexError)
+      return (err as ConvexError<{ code: string; message: string }>).data
+    }
+    expect(await quoteChanged(t.action(api.give.onPage, { processor: 'stripe', method: 'card', amountCents: 2_500, shown: { processor: 'stripe', totalCents: 2_400 } }))).toEqual({
+      code: 'quote_changed',
+      message: 'The price changed: the total is now $25.00, not the $24.00 shown. Reload the page to see it, then pay again.',
+    })
+    expect(await quoteChanged(t.action(api.give.onPage, { processor: 'stripe', method: 'card', amountCents: 2_500, shown: { processor: 'paypal', totalCents: 2_500 } }))).toEqual({
+      code: 'quote_changed',
+      message: 'The price changed: this payment now goes to Stripe, not PayPal. Reload the page to see it, then pay again.',
+    })
+    expect(
+      await quoteChanged(
+        t.action(api.monthly.startCheckout, { donor: 'd1', processor: 'stripe', method: 'card', ui: 'redirect', amountCents: 2_500, shown: { processor: 'stripe', totalCents: 2_575 } }),
+      ),
+    ).toMatchObject({ code: 'quote_changed' })
+    const rows = await t.run(async (ctx) => await ctx.runQuery(app.components.payments.checkouts.list, { paginationOpts: { numItems: 10, cursor: null } }))
+    expect(rows.page).toHaveLength(0)
+    for (let i = 0; i < 3; i++) {
+      expect(await t.action(api.give.onPage, { processor: 'stripe', method: 'card', amountCents: 2_500, gift: `g${i}`, shown: { processor: 'stripe', totalCents: 2_500 } })).toMatchObject({
+        reused: false,
+      })
+    }
   })
 
   test('saving a method and retrying are rate-limited too', async () => {
