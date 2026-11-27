@@ -318,6 +318,8 @@ test('a PayPal webhook sent more than ten minutes ago is refused before PayPal i
 
 test('payments.quote prices with the app’s fee rates, and gives a card only to a processor the app has keys for', () => {
   expect(payments.quote({ amountCents: 10_000, method: 'card', coverFee: true })).toEqual({ processor: 'paypal', method: 'card', amountCents: 10_000, feeCents: 254, totalCents: 10_254 })
+  expect(payments.cardProcessorFor(2_050, { coverFee: true }).processor).toBe('paypal')
+  expect(payments.cardProcessorFor(2_050).processor).toBe('stripe')
   const stripeOnly = definePayments(app.components.payments, {
     app: 'test',
     context,
@@ -326,5 +328,6 @@ test('payments.quote prices with the app’s fee rates, and gives a card only to
   }).withCallbacks(wiring)
   expect(stripeOnly.quote({ amountCents: 10_000, method: 'card', coverFee: true })).toMatchObject({ processor: 'stripe', feeCents: 330 })
   expect(stripeOnly.quote({ amountCents: 10_000, method: 'ach', coverFee: false })).toMatchObject({ processor: 'stripe' })
+  expect(stripeOnly.cardProcessorFor(10_000, { coverFee: true })).toEqual({ processor: 'stripe', feeCents: { stripe: 330, paypal: 254 } })
   expect(() => stripeOnly.quote({ amountCents: 10_000, method: 'paypal', coverFee: false })).toThrow('PayPal isn’t set up on this deployment.')
 })

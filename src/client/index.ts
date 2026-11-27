@@ -360,14 +360,12 @@ export class Payments<C extends GenericValidator = GenericValidator> {
   }
 
   /**
-   * Where a card for a charge of this amount should be saved or paid: the processor with the lower fee
-   * at this app's rates (Stripe on a tie), with both fees. Only a processor the deployment has keys
-   * for is chosen.
+   * Where a card for this amount should be saved or paid, as quote gives it (the lower fee at this app's rates, the
+   * gross-up when the payer covers it, Stripe on a tie, only a processor the deployment has keys for), with both fees.
    */
-  cardProcessorFor(amountCents: number): CardProcessorChoice {
-    const choice = cheaperCardProcessor(amountCents, this.fees)
+  cardProcessorFor(amountCents: number, o: { coverFee?: boolean } = {}): CardProcessorChoice {
     const has = this.cardProcessors()
-    return has.length === 1 ? { ...choice, processor: has[0] } : choice
+    return cheaperCardProcessor(amountCents, this.fees, { coverFee: o.coverFee, cardProcessors: has.length ? has : undefined })
   }
 
   /**

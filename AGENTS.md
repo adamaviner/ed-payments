@@ -54,7 +54,7 @@ The README has the API and the "Adopt in 5 steps" set-up.
 11. **Saving for later in PayPal's vault:** `setupPaypalMethod` in your action, `<PaypalCardFields>` or
     `<PaypalSaveButton>` with the setup token, then `savePaypalMethod` with the id `onSaved` gives you;
     store only the returned `paymentMethodId` (`paypal:…`). Pick where a new card goes with
-    `quote` (or `cardProcessorFor(amount)`), not by hand; to offer a saved method, `savedMethods({ owner, forAmountCents })`
+    `quote` (or `cardProcessorFor(amount, { coverFee })`, the same answer), not by hand; to offer a saved method, `savedMethods({ owner, forAmountCents })`
     gives the usable ones cheapest first. Don't branch on the `paypal:` prefix: `chargeSaved` knows a PayPal method itself. Before `removeSavedMethod`, check nothing of yours (an open
     bid) still relies on the method. Never send card numbers to your server: Card Fields keep them in PayPal's frames.
 12. **Repeating charges are schedules.** Never write your own cron that calls `chargeSaved` every month:

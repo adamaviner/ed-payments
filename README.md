@@ -338,8 +338,8 @@ const start = async () => {
 - **`payer`** hides Stripe's own name and email fields and puts them on the payment method at the confirm (a bank
   account needs both). Without it Stripe asks for what a method needs.
 - **PayPal's `clientId`** is a prop, since the fields load before anything is started; it is public and the same
-  for every order. Use `cardProcessorFor(amount)` to pick which component shows a card. A new `style` draws
-  PayPal's fields again, clearing a half-typed card; render them once `theme` is defined.
+  for every order. Use `quote` (or `cardProcessorFor(amount, { coverFee })`, the same answer) to pick which component
+  shows a card. A new `style` draws PayPal's fields again, clearing a half-typed card; render them once `theme` is defined.
 - **Fallback.** If Stripe.js or PayPal's SDK doesn't load, the form says so and its button stays off; offer the same
   payment as a redirect (`ui: 'redirect'`).
 
@@ -580,8 +580,8 @@ await payments.schedulesFor(ctx, owner) // also schedulesForRef(ref), getSchedul
 MERCHANT`). `savePaypalMethod` turns the approved token into a payment token and records it: the
   component's rows are the list (PayPal's own list of a customer's tokens lags by minutes, both ways).
   Ids are `paypal:<payment token id>`, beside Stripe's `pm_…`, so `savedMethods`, `verifyMethodOwner`,
-  `removeSavedMethod` and `chargeSaved` take either. `cardProcessorFor(amount)` picks the processor with
-  the lower card fee at the app's rates.
+  `removeSavedMethod` and `chargeSaved` take either. `cardProcessorFor(amount, { coverFee })` picks the processor
+  `quote` gives a card at the app's rates (the lower fee, the gross-up when the payer covers it).
 - **Off-session charges on PayPal.** An order naming the saved method (`vault_id`; a card also
   `stored_credential` MERCHANT / UNSCHEDULED / SUBSEQUENT), captured at once. Every try sends the same
   `PayPal-Request-Id` (from the charge key), so PayPal makes one order whatever happens. A decline (422
@@ -735,7 +735,7 @@ AGENTS.md      the rules for apps that use it (shipped in the package)
 | `savedMethods(ctx, { owner, forAmountCents? })`                                                       | action                   | `[{ paymentMethodId, processor, kind, label, declined, createdAt }]` at both processors, newest first; with `forAmountCents`, declined ones left out, cheapest first, each with `feeCents`.                                                                                                                           |
 | `verifyMethodOwner(ctx, { owner, paymentMethodId })`                                                  | action                   | The method with its `customerId`, or throws if it isn't the owner's.                                                                                                                                                                                                                                                  |
 | `removeSavedMethod(ctx, { owner, paymentMethodId })`                                                  | action                   | Deleted from PayPal's vault or detached at Stripe; never offered or charged again.                                                                                                                                                                                                                                    |
-| `cardProcessorFor(amountCents)`                                                                       | any                      | `{ processor, feeCents: { stripe, paypal } }`: where a card for this amount costs less.                                                                                                                                                                                                                               |
+| `cardProcessorFor(amountCents, { coverFee? })`                                                        | any                      | `{ processor, feeCents: { stripe, paypal } }`: quote's processor for a card of this amount, and each one's fee.                                                                                                                                                                                                       |
 | `startSchedule(ctx, args)` / `startScheduleCheckout(ctx, args)`                                       | mutation/action / action | A monthly schedule on a saved method / with a first payment that saves it (see Schedules).                                                                                                                                                                                                                            |
 | `updateSchedule`, `pauseSchedule`, `resumeSchedule`, `cancelSchedule`                                 | mutation                 | Change, pause, resume, end; `by` is recorded and passed to `scheduleChanged`.                                                                                                                                                                                                                                         |
 | `changeScheduleMethod(ctx, { scheduleId, paymentMethodId \| paypalSetupTokenId, amountCents?, by? })` | action                   | Saves a new method for the schedule's owner (a Stripe method checked as theirs, or a PayPal setup token saved to their vault) and switches the schedule to it, with a new amount when given. Rate-limited per signed-in user, else per schedule (or `limitKey`).                                                      |
@@ -906,6 +906,9 @@ the webhooks registered on the live deployment:
 - **`quote`** (core, and `payments.quote` with the deployment's rates and keys) replaces app-side processor routing and
   cover-the-fee totals (ed-schedule's `quoteDonation` / `cardProcessorFor`, ed-market's `checkoutProcessorFor` /
   `bidCardProcessorFor`). `compareProcessingFees` stays for the bank-saving hint.
+- **`cardProcessorFor(amount, { coverFee })`** now gives `quote`'s answer. It used to compare the processors' cuts of the
+  amount alone, so with the fee covered it could pick Stripe where `quote` picks PayPal (93 amounts between $20.13 and
+  $21.72 at 2.9% + 30¢ against 1.99% + 49¢). Pass `coverFee` when the payer covers it; `feeCents` is then each gross-up.
 - **Schedules:** the view has `methodLabel`; `changeScheduleMethod` saves a new method and switches to it in one call.
 - **Callbacks:** `processing` carries `amountCents`; `refunded` carries `paymentRef` and `full`. Add nothing: `payments.args.*`
   have them, so an app's handlers typecheck as they are.

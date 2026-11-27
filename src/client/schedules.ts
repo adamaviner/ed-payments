@@ -46,7 +46,7 @@ export interface StartScheduleArgs<T> extends ScheduleBaseArgs<T> {
 export interface StartScheduleCheckoutArgs<T> extends ScheduleBaseArgs<T> {
   /**
    * Who takes it: the app decides (for a new card, e.g. the cheaper of the two for the monthly
-   * amount: cardProcessorFor / compareProcessingFees). Stripe takes card or ach, PayPal card or paypal.
+   * amount: payments.quote or cardProcessorFor). Stripe takes card or ach, PayPal card or paypal.
    */
   processor: Processor
   method: Method
