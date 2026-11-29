@@ -32,7 +32,7 @@ export interface PaypalButtonsSdk {
     style: PaypalButtonStyle
     createOrder?: () => Promise<string>
     createVaultSetupToken?: () => Promise<string>
-    onApprove: (data: Approval, actions: ApproveActions) => Promise<void>
+    onApprove: (data: Approval, actions?: ApproveActions) => Promise<void>
     onCancel: () => void
     onError: (err: unknown) => void
   }): Rendered
@@ -102,13 +102,16 @@ function RenderedButton(a: PaypalButtonProps) {
     // Why this press's start threw, if it did: refused by the page (nothing is said, the button shows it), or the app's
     // own error in its words, which PayPal then reports to onError as if it were its own.
     let pressFailed: { refused: true } | { said: string } | null = null
+    // Set while PayPal restarts after a decline: its restart may ask for the order again, and the note under the button stays.
+    let restarting = false
     const create = async () => {
       pressFailed = null
       if (latest.current.disabled || latest.current.refused?.()) {
         pressFailed = { refused: true }
         throw new Error(NOT_NOW)
       }
-      say(null)
+      if (!restarting) say(null)
+      restarting = false
       try {
         return await latest.current.create()
       } catch (err) {
@@ -128,9 +131,20 @@ function RenderedButton(a: PaypalButtonProps) {
           ...(makes === 'order' ? { createOrder: create } : { createVaultSetupToken: create }),
           onApprove: async (data, actions) => {
             say(null)
-            await latest.current.approve((makes === 'order' ? data.orderID : data.vaultSetupToken) ?? '', actions, say)
+            restarting = false
+            const restart = actions?.restart
+            const restartKeepingNote = restart
+              ? () => {
+                  restarting = true
+                  return restart()
+                }
+              : undefined
+            await latest.current.approve((makes === 'order' ? data.orderID : data.vaultSetupToken) ?? '', { restart: restartKeepingNote }, say)
           },
-          onCancel: () => say(null),
+          onCancel: () => {
+            restarting = false
+            say(null)
+          },
           onError: (err) => {
             if (!pressFailed) {
               console.warn('payments: PayPal’s button:', err)

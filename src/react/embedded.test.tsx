@@ -110,6 +110,17 @@ test('PayPal: a declined card is said and the buttons restarted, without leaving
   expect(screen.getByRole('alert').textContent).toMatch(/couldn’t take that payment/)
 })
 
+test('PayPal: a decline’s note stays when PayPal’s restart asks for the order again, as its own test window does', async () => {
+  completeReturn.mockResolvedValue({ status: 'pending', purpose: 'order', ref: { type: 'offering', id: 'o1' }, declined: true })
+  render(<PaypalButtons payment={paypalPayment} completeReturn={ref} navigate={vi.fn()} />)
+  await finishScript(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  const restart = vi.fn(async () => void (await buttons[0].createOrder()))
+  await act(() => buttons[0].onApprove({ orderID: 'ORDER1' }, { restart }))
+  expect(restart).toHaveBeenCalled()
+  expect(screen.getByRole('alert').textContent).toMatch(/couldn’t take that payment/)
+})
+
 test('PayPal: if capturing fails, the buyer still goes to the return page, which asks again', async () => {
   const navigate = vi.fn()
   completeReturn.mockRejectedValue(new Error('network'))
