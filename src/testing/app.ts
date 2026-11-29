@@ -96,6 +96,7 @@ const startArgs = {
   email: v.optional(v.string()),
   context: v.optional(v.any()),
   expiresAt: v.optional(v.number()),
+  refId: v.optional(v.string()),
 }
 
 export const defined = app.defineModules({
@@ -205,7 +206,7 @@ export const defined = app.defineModules({
       args: startArgs,
       handler: async (ctx, a): Promise<{ checkoutId: string; redirectUrl: string }> =>
         await payments.start(ctx, {
-          ref: { type: 'offering', id: 'o1' },
+          ref: { type: 'offering', id: a.refId ?? 'o1' },
           purpose: 'order',
           description: 'A bowl',
           amountCents: a.amountCents ?? 2500,
@@ -223,7 +224,7 @@ export const defined = app.defineModules({
       args: startArgs,
       handler: async (ctx, a): Promise<StartedEmbedded> =>
         await payments.start(ctx, {
-          ref: { type: 'offering', id: 'o1' },
+          ref: { type: 'offering', id: a.refId ?? 'o1' },
           purpose: 'order',
           description: 'A bowl',
           amountCents: a.amountCents ?? 2500,
@@ -243,7 +244,6 @@ export const defined = app.defineModules({
         ...startArgs,
         replaces: v.optional(v.string()),
         refType: v.optional(v.string()),
-        refId: v.optional(v.string()),
         purpose: v.optional(v.string()),
         name: v.optional(v.string()),
         description: v.optional(v.string()),
@@ -375,17 +375,18 @@ export const defined = app.defineModules({
         anchorDay: v.optional(v.number()),
         note: v.optional(v.string()),
         shown: v.optional(shown),
+        monthlyId: v.optional(v.string()),
       },
       handler: async (ctx, a) =>
         await payments.startScheduleCheckout(ctx, {
           owner: { type: 'donor', id: a.donor },
-          ref: { type: 'monthly', id: `m-${a.donor}` },
+          ref: { type: 'monthly', id: a.monthlyId ?? `m-${a.donor}` },
           purpose: 'donation',
           description: 'Monthly gift',
           payer: { email: `${a.donor}@example.org` },
           amountCents: a.amountCents ?? 2500,
           anchorDay: a.anchorDay,
-          context: { monthlyId: `m-${a.donor}`, ...(a.note ? { buyer: a.note } : {}) },
+          context: { monthlyId: a.monthlyId ?? `m-${a.donor}`, ...(a.note ? { buyer: a.note } : {}) },
           processor: a.processor,
           method: a.method,
           returnPath: '/donate/thanks',

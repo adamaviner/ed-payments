@@ -30,7 +30,9 @@ the v0.2 plan ("own all payment paths, bids included").
 
 ## Where things are
 
-- Hosted checkouts, refunds, sweep: `src/client/index.ts` (being split into `hosted.ts` / `refunds.ts` / `sweep.ts`)
+- Facade: `src/client/index.ts` (`Payments`); hosted checkouts and the return page: `src/client/hosted.ts`; refunds `src/client/refunds.ts` + `src/component/refunds.ts`; sweep `src/client/sweep.ts`
+- On-page presses and one payment per thing (replaces, reuse, chains): `hosted.ts` `begin` / `reuseOrClose` / `reopen` + `src/component/checkouts.ts` `createForRef` / `chainOf` / `closeChain`; `startOnPage` in `src/client/schedules.ts`; the picker in `src/react/onPagePayment.tsx`
+- Quote and fees: `src/core/fees.ts`
 - Saved methods + off-session charges: `src/client/saved.ts`; PayPal vault: `src/client/paypalVault.ts`
 - Monthly schedules: `src/component/schedules.ts` (state) + `src/client/schedules.ts` (charging)
 - Admin functions: `src/client/api.ts` (`adminApi` / `publicApi` / `worker`); admin page: `src/react/PaymentsAdminPage.tsx`
@@ -39,7 +41,8 @@ the v0.2 plan ("own all payment paths, bids included").
 
 ## Money invariants (tests must cover any change to them)
 
-- One payment per thing: a second payment for the same retry chain, the same schedule period OR the same chain of presses (replaces) settles as refund_needed. In a chain of presses the first payment to settle is the one paid, even on a replaced checkout, and the others are closed.
+- One payment per thing (an app's ref and purpose): a start (start, startScheduleCheckout, any ui) without replaces refuses a thing paid (not refunded in full) or on its way, and takes its open checkout as replaces, decided in the transaction that would make the new one (checkouts.createForRef). Off-session charges and retries keep their own keys and don't count. Paying in parts is a purpose per part or a ref per part.
+- A second payment for the same retry chain, the same schedule period OR the same chain of presses (replaces) settles as refund_needed. In a chain of presses the first payment to settle is the one paid, even on a replaced checkout, and the others are closed. The app's onPaid refusing a second payment is the backstop.
 - State flags are fields, never `lastError` text.
 - Index scans use cursors; a row that is skipped must leave the scanned range.
 

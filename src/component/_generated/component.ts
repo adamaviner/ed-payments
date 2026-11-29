@@ -512,7 +512,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
-      createReplacing: FunctionReference<
+      createForRef: FunctionReference<
         "mutation",
         "internal",
         {
@@ -545,14 +545,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           processor: "stripe" | "paypal";
           purpose: string;
           ref: { id: string; type: string };
-          replaces: string;
+          replaces?: string;
           retryOf?: string;
           returnUrl: string;
           scheduleId?: string;
           schedulePeriod?: string;
           stripeCustomerId?: string;
         },
-        { created: boolean; id: string },
+        { created: boolean; id: string } | { paid: "paid" | "processing" },
         Name
       >;
       due: FunctionReference<
@@ -775,18 +775,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         { error: string; id: string; paypalDeclinedAt?: number },
-        null,
-        Name
-      >;
-      noteIssue: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          detail: string;
-          id: string;
-          kind: "status_differs" | "amount_differs";
-          now: number;
-        },
         null,
         Name
       >;
