@@ -22,7 +22,7 @@ The README has the API and the "Adopt in 5 steps" set-up.
    which run inside the library's transaction: write your rows there, and return `{ refuse }` from
    `paid` (or throw) when the sale can't happen, so the money is owed back.
    **One payment per thing:** a `ref` with its `purpose` is one thing, paid once. `start` and `startScheduleCheckout`
-   refuse a thing already paid or on its way ("This is already paid.") and take its open checkout as `replaces`, so two
+   refuse a thing already paid or on its way ("This is already paid."; a schedule's paid first payment stops counting once that schedule is cancelled, so a member can rejoin under the same ref) and take its open checkout as `replaces`, so two
    tabs or a reload can't pay twice. Give each order, registration or gift its own ref, never one that many payments
    share (an offering sold more than once); to pay in parts, name the part in `purpose` (`rentalDeposit` /
    `rentalFinal` on one ref) or use a ref per part. Still refuse in `paid` what your records say is paid: that is the backstop.

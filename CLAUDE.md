@@ -42,7 +42,7 @@ the v0.2 plan ("own all payment paths, bids included").
 
 ## Money invariants (tests must cover any change to them)
 
-- One payment per thing (an app's ref and purpose): a start (start, startScheduleCheckout, any ui) without replaces refuses a thing paid (not refunded in full) or on its way, and takes its open checkout as replaces, decided in the transaction that would make the new one (checkouts.createForRef). Off-session charges and retries keep their own keys and don't count. Paying in parts is a purpose per part or a ref per part.
+- One payment per thing (an app's ref and purpose): a start (start, startScheduleCheckout, any ui) without replaces refuses a thing paid (not refunded in full) or on its way (a schedule's paid first payment stops counting once that schedule is cancelled: scheduleEnded), and takes its open checkout as replaces, decided in the transaction that would make the new one (checkouts.createForRef). Off-session charges and retries keep their own keys and don't count. Paying in parts is a purpose per part or a ref per part.
 - A second payment for the same retry chain, the same schedule period OR the same chain of presses (replaces) settles as refund_needed. In a chain of presses the first payment to settle is the one paid, even on a replaced checkout, and the others are closed. The app's onPaid refusing a second payment is the backstop.
 - State flags are fields, never `lastError` text.
 - Index scans use cursors; a row that is skipped must leave the scanned range.
