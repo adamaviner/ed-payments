@@ -627,6 +627,27 @@ describe('startOnPage: one ref for the whole attempt, one-off or monthly', () =>
     expect(again).toMatchObject({ reused: false })
     expect(again.checkoutId).not.toBe(first.checkoutId)
   })
+  test('one payment per thing: a cancelled schedule’s first bank payment still on its way refuses a new start (it still settles), until it has settled', async () => {
+    const { t, status } = setup()
+    const first = await press(t, { monthly: true, method: 'ach' })
+    const pi = (await status(first.checkoutId)).processorCheckoutId!
+    await t.fetch('/stripe/webhook', await stripe.confirm(pi, 'bank'))
+    expect((await status(first.checkoutId)).status).toBe('processing')
+    await t.mutation(api.monthly.cancel, { scheduleId: first.scheduleId!, reason: 'Changed my mind' })
+    await expect(press(t, { monthly: true })).rejects.toThrow('A payment for this is already on its way.')
+    await t.fetch('/stripe/webhook', await stripe.settleBank(pi, true))
+    expect((await status(first.checkoutId)).status).toBe('paid')
+    expect(await press(t, { monthly: true })).toMatchObject({ reused: false })
+  })
+  test('one payment per thing: a lapsed schedule can start again (resume, a new method), so its paid first payment still refuses a new start', async () => {
+    const { t, schedule, status, runAt } = setup()
+    const first = await press(t, { monthly: true })
+    await t.fetch('/stripe/webhook', await stripe.confirm((await status(first.checkoutId)).processorCheckoutId!))
+    stripe.setBehaviour((await schedule(first.scheduleId!)).paymentMethodId!, 'lost')
+    await runAt('2030-02-01T15:05:00Z')
+    expect(await schedule(first.scheduleId!)).toMatchObject({ status: 'lapsed' })
+    await expect(press(t, { monthly: true })).rejects.toThrow('This is already paid.')
+  })
 })
 
 describe('PayPal saves the method after the first payment (vault APPROVED)', () => {

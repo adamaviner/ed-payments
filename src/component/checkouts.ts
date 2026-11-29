@@ -116,7 +116,7 @@ export const createCharge = mutation({
 /**
  * create for start and startScheduleCheckout: one payment per thing, an app's ref and purpose. Decided in this
  * transaction, so two starts at once (two tabs, a reload, a double press) make one checkout:
- * - a payment for the thing that is paid or on its way (paidForRef; a schedule's first payment only while the schedule runs) refuses the start, nothing made ({ paid });
+ * - a payment for the thing that is paid or on its way (paidForRef; a paid first payment of a cancelled schedule no longer counts) refuses the start, nothing made ({ paid });
  * - with replaces, the earlier checkout (when it is this app's for the same ref and purpose) is marked replacedBy, and one
  *   already replaced gives the replacing checkout's id back (created: false), with nothing made and no start counted;
  * - another checkout for the thing still open gives its id back the same way, for the caller to start again with it as replaces.
@@ -154,15 +154,19 @@ const forThing = (ctx: QueryCtx, t: Thing, status: Doc<'checkouts'>['status']) =
  */
 async function paidForRef(ctx: QueryCtx, t: Thing): Promise<'paid' | 'processing' | null> {
   for await (const x of forThing(ctx, t, 'paid')) if (started(x) && x.refundedCents < (x.paidCents ?? x.amountCents) && !(await scheduleEnded(ctx, x))) return 'paid'
-  for await (const x of forThing(ctx, t, 'processing')) if (started(x) && counts(x) && !(await scheduleEnded(ctx, x))) return 'processing'
+  for await (const x of forThing(ctx, t, 'processing')) if (started(x) && counts(x)) return 'processing'
   return null
 }
 
-/** A schedule's first payment pays for the thing only while the schedule runs: once it is cancelled or lapsed, the payer may start the thing again (rejoin). */
+/**
+ * A schedule's paid first payment pays for the thing until the schedule is cancelled, which is for good: then the payer may
+ * start the thing again (rejoin). A lapsed one still counts, as it can start again (resume, a new method, a bank charge that
+ * bounced late), and so does a first payment still on its way, which settles even when its schedule was cancelled.
+ */
 async function scheduleEnded(ctx: QueryCtx, x: Doc<'checkouts'>): Promise<boolean> {
   if (!x.scheduleId) return false
   const s = await ctx.db.get(x.scheduleId)
-  return !s || s.status === 'cancelled' || s.status === 'lapsed'
+  return !s || s.status === 'cancelled'
 }
 
 /** The newest started checkout for the thing still open (other than `except`, the one a press is replacing). */
