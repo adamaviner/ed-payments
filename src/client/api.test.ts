@@ -5,7 +5,7 @@ import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { cronJobs } from 'convex/server'
 import { quote } from '../core/fees.js'
-import { definePayments } from './index.js'
+import { definePayments, errorText } from './index.js'
 import { app, context, crons, defined, payments, wiring } from '../testing/app.js'
 import { fakePaypal, type FakePaypal } from '../testing/fakePaypal.js'
 import { fakeStripe, type FakeStripe } from '../testing/fakeStripe.js'
@@ -245,6 +245,12 @@ describe('hardening', () => {
         reused: false,
       })
     }
+  })
+
+  test('errorText gives a refused start’s sentence, not its data object', async () => {
+    const t = createTest()
+    const err = await t.action(api.give.onPage, { processor: 'stripe', method: 'card', amountCents: 2_500, shown: { processor: 'stripe', totalCents: 2_400 } }).catch((e: unknown) => e)
+    expect(errorText(err)).toBe('The price changed: the total is now $25.00, not the $24.00 shown. Reload the page to see it, then pay again.')
   })
 
   test('saving a method and retrying are rate-limited too', async () => {

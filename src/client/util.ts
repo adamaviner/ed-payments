@@ -49,7 +49,10 @@ export function refuseChangedQuote(a: { amountCents: number; processor: Processo
 }
 
 /** A thrown error as a sentence. */
-export const errorText = (err: unknown) => (err instanceof ConvexError ? String(err.data) : err instanceof Error ? err.message : String(err))
+export const errorText = (err: unknown) => (err instanceof ConvexError ? dataText(err.data) : err instanceof Error ? err.message : String(err))
+
+/** A ConvexError's data as a sentence: its message when it carries a code beside it (refuseChangedQuote's). */
+const dataText = (data: unknown) => (typeof data === 'object' && data !== null && 'message' in data && typeof data.message === 'string' ? data.message : String(data))
 
 export type RefundState = 'done' | 'pending' | 'failed'
 
