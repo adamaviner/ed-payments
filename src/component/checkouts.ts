@@ -547,7 +547,7 @@ const cancelledByBuyer = (c: Doc<'checkouts'>) => c.cancelledByBuyerAt !== undef
 
 /**
  * The other checkouts linked to c by presses (replacedBy, either way): one attempt to pay for one thing, of which the
- * first payment to settle is the one paid. createReplacing links only checkouts of one app, ref and purpose. Off-session
+ * first payment to settle is the one paid. createForRef links only checkouts of one app, ref and purpose. Off-session
  * charges are never replaced.
  */
 async function chainOf(ctx: QueryCtx, c: Doc<'checkouts'>): Promise<Doc<'checkouts'>[]> {
