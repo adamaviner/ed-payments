@@ -18,7 +18,7 @@ import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES, stripeMethodType, type SavedM
 import type { SavedMethodKind } from '../core/types.js'
 import { loadScript, STRIPE_JS, useReportLoad, useSlow, type Load } from './embedded.js'
 import { errorMessage } from './errors.js'
-import { useLatest, useOneAtATime } from './hooks.js'
+import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import { Button, cn, ErrorNote } from './ui.js'
 import type { OnPagePayment } from '../client/index.js'
 
@@ -536,7 +536,7 @@ export function StripeOnPagePayment({
     if (!outcomeOf(paymentIntent)) refused(undefined, 'The payment didn’t go through. Please try again.')
     paidRef.current = true
     setPaid(true)
-    ;(latest.current.navigate ?? ((u: string) => window.location.assign(u)))(withPaymentIntent(onPage.returnUrl, paymentIntent))
+    navigateTo(latest.current.navigate, withPaymentIntent(onPage.returnUrl, paymentIntent))
   }
 
   const submit = () =>

@@ -11,7 +11,7 @@ import { loadScript, useReportLoad, useSlow, type Load } from './embedded.js'
 import { useAction } from 'convex/react'
 import type { EmbeddedPayment, OnPagePayment } from '../client/index.js'
 import { errorMessage } from './errors.js'
-import { useLatest, useOneAtATime } from './hooks.js'
+import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import type { CompleteReturnRef } from './types.js'
 import { WRONG_PROCESSOR } from './stripe.js'
 import { Button, cn, ErrorNote } from './ui.js'
@@ -443,7 +443,7 @@ function useCardPayment(a: {
       }
       doneRef.current = true
       setDone(true)
-      ;(latest.current.navigate ?? ((u: string) => window.location.assign(u)))(order.returnUrl)
+      navigateTo(latest.current.navigate, order.returnUrl)
     })
 
   return { boxes, load, error, busy: busy || done, submit }

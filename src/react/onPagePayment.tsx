@@ -11,9 +11,9 @@ import { useAction, useQuery } from 'convex/react'
 import { quote, type QuoteInputs } from '../core/fees.js'
 import type { Method, Processor } from '../core/types.js'
 import type { OnPagePayment as OnPage, StartedOnPage, StartedRedirect } from '../client/index.js'
-import { loadScript, paypalSdkUrl, useReportLoad, useSlow, type Load } from './embedded.js'
+import { Fallback, loadScript, paypalSdkUrl, useReportLoad, useSlow, type Load } from './embedded.js'
 import { errorMessage } from './errors.js'
-import { useLatest, useOneAtATime } from './hooks.js'
+import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import { StripeOnPagePayment, StripeRetryPayment, WRONG_PROCESSOR, type Payer, type RetryPaymentOutcome, type StripeAppearance } from './stripe.js'
 import type { CompleteReturnRef, QuoteInputsRef } from './types.js'
 import { Button, cn, ErrorNote } from './ui.js'
@@ -128,10 +128,6 @@ export const NO_CARD_HERE = 'A card can’t be taken on this page just now. Choo
 /** Said when a PayPal payment was declined; the button stays, and its next press starts again. */
 export const PAYPAL_DECLINED_NOTE = 'PayPal couldn’t take that payment. Try again, or choose another way to pay.'
 
-const SITE: Record<Processor, string> = { stripe: 'Stripe’s', paypal: 'PayPal’s' }
-
-const go = (to: ((url: string) => void) | undefined, url: string) => (to ?? ((u: string) => window.location.assign(u)))(url)
-
 /** The tabs this page can show: a processor needs its key, and a retry's card tab is Stripe's form, bank accounts included. */
 function allowedTabs(p: OnPagePaymentProps): OnPagePaymentTab[] {
   const stripe = !!p.stripePublishableKey
@@ -239,7 +235,7 @@ function Picker({ props, inputs }: { props: OnPagePaymentProps; inputs: QuoteInp
         )}
       </div>
       {!props.retry && inputs && props.startRedirect && (load === 'slow' || load === 'failed') && (
-        <Fallback p={props} inputs={inputs} method={method} processor={processor} lastRef={lastRef} load={load} className={c.fallback} />
+        <RedirectFallback p={props} inputs={inputs} method={method} processor={processor} lastRef={lastRef} load={load} className={c.fallback} />
       )}
     </div>
   )
@@ -354,7 +350,8 @@ function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPag
 
 const buttonProps = (p: OnPagePaymentProps, tab: OnPagePaymentTab) => ({ completeReturn: p.completeReturn, navigate: p.navigate, disabled: p.disabled, style: p.paypalButtonStyle, note: tab.note })
 
-function Fallback({
+/** The fallback that starts the same payment as a redirect (the app's startRedirect) and goes to the processor's page. */
+function RedirectFallback({
   p,
   inputs,
   method,
@@ -380,22 +377,12 @@ function Fallback({
       try {
         const started = await p.startRedirect({ method, processor, totalCents: totalFor(p, inputs, method, processor), replaces: lastRef.current })
         lastRef.current = started.checkoutId
-        go(p.leave, started.redirectUrl)
+        navigateTo(p.leave, started.redirectUrl)
       } catch (err) {
         setError(errorMessage(err, 'The payment couldn’t be started. Please try again.'))
       }
     })
-  return (
-    <div className={cn('flex flex-col gap-1', className)}>
-      <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-        {load === 'failed' ? 'The payment form didn’t load.' : 'Having trouble?'}
-        <Button variant="outline" disabled={busy || p.disabled} onClick={() => void redirect()}>
-          Pay on {SITE[processor]} site instead
-        </Button>
-      </p>
-      <ErrorNote error={error} />
-    </div>
-  )
+  return <Fallback load={load} processor={processor} onFallback={() => void redirect()} disabled={busy || p.disabled} error={error} className={className} />
 }
 
 // The parts of PayPal's SDK the button uses (JS SDK v5, the buttons component).
@@ -474,7 +461,7 @@ function PaypalStartButton(a: {
               return
             }
             done.current = true
-            if (order) go(latest.current.navigate, order.returnUrl)
+            if (order) navigateTo(latest.current.navigate, order.returnUrl)
           },
           onCancel: () => setError(null),
           onError: (err) => {

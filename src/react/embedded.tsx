@@ -7,8 +7,9 @@
 import { useAction } from 'convex/react'
 import { useEffect, useRef, useState } from 'react'
 import type { EmbeddedPayment } from '../client/index.js'
+import type { Processor } from '../core/types.js'
 import type { CompleteReturnRef } from './types.js'
-import { useLatest } from './hooks.js'
+import { navigateTo, useLatest } from './hooks.js'
 import { Button, cn, ErrorNote } from './ui.js'
 
 type PaypalPayment = Extract<EmbeddedPayment, { processor: 'paypal' }>
@@ -112,16 +113,24 @@ function destroyPage(page: StripeEmbeddedPage | null) {
 
 export type Load = 'loading' | 'slow' | 'ready' | 'failed'
 
-/** "Having trouble?" with the redirect, shown when the script is slow or failed. */
-function Fallback({ load, site, onFallback }: { load: Load; site: string; onFallback?: () => void }) {
-  if (!onFallback || (load !== 'slow' && load !== 'failed')) return null
+const SITE: Record<Processor, string> = { stripe: 'Stripe’s site', paypal: 'PayPal’s site' }
+
+/**
+ * "Having trouble?" with the processor's own page, shown when its script is slow or failed: the one fallback of every
+ * form on the page (the embedded ones, OnPagePayment's). `error` is what the press got back, when the caller starts the redirect itself.
+ */
+export function Fallback(a: { load: Load; processor: Processor; onFallback?: () => void; disabled?: boolean; error?: string | null; className?: string }) {
+  if (!a.onFallback || (a.load !== 'slow' && a.load !== 'failed')) return null
   return (
-    <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-      {load === 'failed' ? `The payment form didn’t load.` : 'Having trouble?'}
-      <Button variant="outline" onClick={onFallback}>
-        Pay on {site} instead
-      </Button>
-    </p>
+    <div className={cn('flex flex-col gap-1', a.className)}>
+      <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        {a.load === 'failed' ? 'The payment form didn’t load.' : 'Having trouble?'}
+        <Button variant="outline" disabled={a.disabled} onClick={a.onFallback}>
+          Pay on {SITE[a.processor]} instead
+        </Button>
+      </p>
+      <ErrorNote error={a.error} />
+    </div>
   )
 }
 
@@ -171,7 +180,6 @@ export function PaypalButtons({ payment, completeReturn, onFallback, navigate, c
   useEffect(() => {
     let live = true
     let buttons: PaypalButtons | null = null
-    const go = (url: string) => (latest.current.navigate ?? ((u: string) => window.location.assign(u)))(url)
     loadScript(paypalSdkUrl(clientId), 'paypal').then(
       () => {
         const sdk = globals().paypal
@@ -194,7 +202,7 @@ export function PaypalButtons({ payment, completeReturn, onFallback, navigate, c
               setNote('PayPal couldn’t take that payment. Try another card or way to pay.')
               return await actions.restart()
             }
-            go(returnUrl)
+            navigateTo(latest.current.navigate, returnUrl)
           },
           onCancel: () => setNote(null),
           onError: () => setNote('PayPal had a problem just now. Try again, or choose another way to pay.'),
@@ -217,7 +225,7 @@ export function PaypalButtons({ payment, completeReturn, onFallback, navigate, c
       {load !== 'ready' && load !== 'failed' && <p className="text-sm text-muted-foreground">Loading PayPal…</p>}
       <div ref={box} />
       <ErrorNote error={note} />
-      <Fallback load={load} site="PayPal’s site" onFallback={onFallback} />
+      <Fallback load={load} processor="paypal" onFallback={onFallback} />
     </div>
   )
 }
@@ -300,7 +308,7 @@ export function StripeEmbeddedCheckout({ payment, publishableKey, onFallback, cl
     <div className={cn('flex flex-col gap-3', className)}>
       {load !== 'ready' && load !== 'failed' && <p className="text-sm text-muted-foreground">Loading the payment form…</p>}
       <div ref={box} />
-      <Fallback load={load} site="Stripe’s site" onFallback={onFallback} />
+      <Fallback load={load} processor="stripe" onFallback={onFallback} />
     </div>
   )
 }
