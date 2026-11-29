@@ -122,6 +122,9 @@ export interface RetryOnPagePaymentProps extends Shared {
 
 export type OnPagePaymentProps = NewOnPagePaymentProps | RetryOnPagePaymentProps
 
+/** Said on the card tab when the server gives a card to a processor whose key the page wasn't given (stripePublishableKey / paypalClientId). */
+export const NO_CARD_HERE = 'A card can’t be taken on this page just now. Choose another way to pay.'
+
 /** Said when a PayPal payment was declined; the button stays, and its next press starts again. */
 export const PAYPAL_DECLINED_NOTE = 'PayPal couldn’t take that payment. Try again, or choose another way to pay.'
 
@@ -140,9 +143,12 @@ function allowedTabs(p: OnPagePaymentProps): OnPagePaymentTab[] {
   })
 }
 
-/** The card processor for the amount, as payments.quote gives it from the server's inputs; an amount that isn't one yet keeps the last answer. */
+/**
+ * The card processor for the amount, as payments.quote gives it from the server's inputs (never narrowed to the keys the
+ * page has, or the page would show fields the server refuses); an amount that isn't one yet keeps the last answer.
+ */
 function useCardProcessor(p: OnPagePaymentProps, inputs: QuoteInputs | null): Processor {
-  const cardProcessors = (inputs?.cardProcessors ?? []).filter((x) => (x === 'stripe' ? p.stripePublishableKey : p.paypalClientId))
+  const cardProcessors = inputs?.cardProcessors ?? []
   let now: Processor | null = null
   if (!p.retry && inputs && cardProcessors.length && Number.isInteger(p.amountCents) && p.amountCents > 0) {
     try {
@@ -270,6 +276,7 @@ function NewPanel({
     }
     return <PaypalStartButton key="paypal-button" clientId={p.paypalClientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
   }
+  if (method === 'card' && !(processor === 'paypal' ? p.paypalClientId : p.stripePublishableKey)) return <NoCardHere processor={processor} />
   if (processor === 'paypal' && p.paypalClientId) {
     return (
       <PaypalOnPagePayment
@@ -304,6 +311,11 @@ function NewPanel({
       onLoad={onLoad}
     />
   )
+}
+
+function NoCardHere({ processor }: { processor: Processor }) {
+  useEffect(() => console.error(`payments: the server gives this card to ${processor}, but OnPagePayment has no ${processor === 'paypal' ? 'paypalClientId' : 'stripePublishableKey'}.`), [processor])
+  return <ErrorNote error={NO_CARD_HERE} />
 }
 
 function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPagePaymentTab; onLoad: (l: Load) => void }) {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { OnPagePayment as OnPage, StartedOnPage } from '../client/index.js'
 import { DEFAULT_FEE_RATES, feeRates, type QuoteInputs } from '../core/fees.js'
 import { forgetScripts, paypalSdkUrl, STRIPE_JS } from './embedded.js'
-import { OnPagePayment, type OnPagePaymentTab, type OnPageStartArgs, type RetryStarted } from './onPagePayment.js'
+import { NO_CARD_HERE, OnPagePayment, type OnPagePaymentTab, type OnPageStartArgs, type RetryStarted } from './onPagePayment.js'
 import type { CompleteReturnRef, QuoteInputsRef } from './types.js'
 import { PAYPAL_CARD_PAY_NAMESPACE, paypalCardPaySdkUrl } from './vault.js'
 
@@ -141,11 +141,25 @@ const props = (start: (a: OnPageStartArgs) => Promise<StartedOnPage>) => ({
 
 test('picker: only the tabs the app allows show, in its words, and only for processors it has keys for', () => {
   const start = vi.fn<(a: OnPageStartArgs) => Promise<StartedOnPage>>()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
   const { rerender } = render(<OnPagePayment {...props(start)} amountCents={2_500} tabs={[TABS[0], TABS[2]]} />)
   expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Card', 'PayPal'])
   rerender(<OnPagePayment {...props(start)} paypalClientId={undefined} amountCents={2_500} tabs={TABS} />)
   expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Card', 'BankSave $0.53 with bank'])
   expect(screen.getByRole('tab', { name: /Card/ }).getAttribute('aria-selected')).toBe('true')
+})
+
+test('picker: a card the server gives a processor the page has no key for says so, not fields the server would refuse', async () => {
+  const start = vi.fn<(a: OnPageStartArgs) => Promise<StartedOnPage>>()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  render(<OnPagePayment {...props(start)} paypalClientId={undefined} amountCents={5_000} tabs={TABS} />)
+  expect((await screen.findByRole('alert')).textContent).toBe(NO_CARD_HERE)
+  await act(async () => {})
+  expect(scripts.some((s) => s.src === STRIPE_JS)).toBe(false)
+  fireEvent.click(screen.getByRole('tab', { name: /Bank/ }))
+  await finish(STRIPE_JS)
+  await enabled('Give $25 by bank')
+  expect(start).not.toHaveBeenCalled()
 })
 
 test('picker: the card fields are the quoted processor’s, swapped at the price line, which clears a half-typed card', async () => {
