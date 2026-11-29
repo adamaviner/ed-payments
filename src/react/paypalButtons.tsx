@@ -136,7 +136,7 @@ function RenderedButton(a: PaypalButtonProps) {
             const restartKeepingNote = restart
               ? () => {
                   restarting = true
-                  return restart()
+                  return restart().finally(() => (restarting = false))
                 }
               : undefined
             await latest.current.approve((makes === 'order' ? data.orderID : data.vaultSetupToken) ?? '', { restart: restartKeepingNote }, say)
@@ -146,6 +146,7 @@ function RenderedButton(a: PaypalButtonProps) {
             say(null)
           },
           onError: (err) => {
+            restarting = false
             if (!pressFailed) {
               console.warn('payments: PayPal’s button:', err)
               say(latest.current.words.problem)
@@ -292,6 +293,7 @@ export function PaypalButtons({ payment, completeReturn, onFallback, navigate, c
   const { orderId, clientId, returnUrl, only } = payment
   return (
     <PaypalCaptureButton
+      key={orderId}
       clientId={clientId}
       order={{ orderId, returnUrl }}
       // An order that saves a PayPal account for a schedule names its payment_source: only PayPal's own button can pay it.

@@ -110,7 +110,7 @@ test('PayPal: a declined card is said and the buttons restarted, without leaving
   expect(screen.getByRole('alert').textContent).toMatch(/couldn’t take that payment/)
 })
 
-test('PayPal: a decline’s note stays when PayPal’s restart asks for the order again, as its own test window does', async () => {
+test('PayPal: a decline’s note stays when PayPal’s restart asks for the order again, as its own test window does, and the next press clears it', async () => {
   completeReturn.mockResolvedValue({ status: 'pending', purpose: 'order', ref: { type: 'offering', id: 'o1' }, declined: true })
   render(<PaypalButtons payment={paypalPayment} completeReturn={ref} navigate={vi.fn()} />)
   await finishScript(paypalSdkUrl('client-1'))
@@ -119,6 +119,19 @@ test('PayPal: a decline’s note stays when PayPal’s restart asks for the orde
   await act(() => buttons[0].onApprove({ orderID: 'ORDER1' }, { restart }))
   expect(restart).toHaveBeenCalled()
   expect(screen.getByRole('alert').textContent).toMatch(/couldn’t take that payment/)
+  await act(() => buttons[0].createOrder())
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('PayPal: a restart that doesn’t ask for the order again leaves the next press to clear the decline’s note', async () => {
+  completeReturn.mockResolvedValue({ status: 'pending', purpose: 'order', ref: { type: 'offering', id: 'o1' }, declined: true })
+  render(<PaypalButtons payment={paypalPayment} completeReturn={ref} navigate={vi.fn()} />)
+  await finishScript(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(() => buttons[0].onApprove({ orderID: 'ORDER1' }, { restart: () => Promise.resolve() }))
+  expect(screen.getByRole('alert').textContent).toMatch(/couldn’t take that payment/)
+  await act(() => buttons[0].createOrder())
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 test('PayPal: if capturing fails, the buyer still goes to the return page, which asks again', async () => {
@@ -258,6 +271,18 @@ test('PayPal: a script that doesn’t load says so even with no fallback offered
   render(<PaypalButtons payment={{ ...paypalPayment, clientId: 'client-down' }} completeReturn={ref} />)
   await finishScript(paypalSdkUrl('client-down'), 'error')
   expect((await screen.findByRole('alert')).textContent).toBe('PayPal didn’t load. Reload the page, or use another way to pay.')
+})
+
+test('PayPal: a new order given to the same buttons after one was paid can be paid', async () => {
+  const navigate = vi.fn()
+  completeReturn.mockResolvedValue(paid)
+  const { rerender } = render(<PaypalButtons payment={paypalPayment} completeReturn={ref} navigate={navigate} />)
+  await finishScript(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => buttons[0].onApprove({ orderID: await buttons[0].createOrder() }, {}))
+  rerender(<PaypalButtons payment={{ ...paypalPayment, orderId: 'ORDER2' }} completeReturn={ref} navigate={navigate} />)
+  await waitFor(() => expect(buttons).toHaveLength(2))
+  await expect(buttons[1].createOrder()).resolves.toBe('ORDER2')
 })
 
 test('PayPal: once captured and gone to the return page, a press on the buttons starts nothing', async () => {
