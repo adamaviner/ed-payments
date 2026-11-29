@@ -520,17 +520,6 @@ export const recordFee = mutation({
   },
 })
 
-/** A problem the client met along the way that a person should see (e.g. a callback for an unknown checkout). */
-export const noteIssue = mutation({
-  args: { id: v.string(), kind: v.union(v.literal('status_differs'), v.literal('amount_differs')), detail: v.string(), now: v.number() },
-  returns: v.null(),
-  handler: async (ctx, { id, kind, detail, now }) => {
-    const c = await loadCheckout(ctx, id)
-    await openIssue(ctx, { kind, key: c.paymentRef ?? c.processorCheckoutId ?? c._id, checkoutId: c._id, processor: c.processor, paymentRef: c.paymentRef, detail, now })
-    return null
-  },
-})
-
 /**
  * Whether the thing this checkout pays for was already paid: by the charge it retries, by another
  * retry of it, or (a schedule's) by any other payment for the same schedule and period.

@@ -60,10 +60,10 @@ const vaultSdk = () => (window as unknown as Record<string, VaultSdk | undefined
 
 const loadVaultSdk = (clientId: string) => loadScript(paypalVaultSdkUrl(clientId), PAYPAL_VAULT_NAMESPACE, { 'data-namespace': PAYPAL_VAULT_NAMESPACE })
 
-/** PayPal's own errors are codes (INVALID_NUMBER, UPDATE_VAULT_SETUP_TOKEN_CONTINGENCY, …), not words for a payer. */
 /** A payment the server recorded as failed: most often a card PayPal declined at the capture. */
 const PAYMENT_FAILED = 'The payment didn’t go through. Try another card.'
 
+/** PayPal's own errors are codes (INVALID_NUMBER, UPDATE_VAULT_SETUP_TOKEN_CONTINGENCY, …), not words for a payer, so a refused card is said with these. */
 const CARD_REFUSED = 'PayPal couldn’t check that card. Check the number, expiry date and security code, or use another card.'
 
 /**

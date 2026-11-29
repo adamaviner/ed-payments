@@ -728,18 +728,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
-      noteIssue: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          detail: string;
-          id: string;
-          kind: "status_differs" | "amount_differs";
-          now: number;
-        },
-        null,
-        Name
-      >;
       recordFee: FunctionReference<
         "mutation",
         "internal",

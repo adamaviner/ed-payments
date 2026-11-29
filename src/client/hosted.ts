@@ -714,17 +714,17 @@ const STARTING_MS = 60_000
 /** A reused checkout must have this long left, so the payer isn't handed one the sweep is about to close. */
 const REUSE_MARGIN_MS = 10 * 60_000
 
-/**
- * An on-page checkout another press made and is still starting (two presses at once): its
- * PaymentIntent or order is asked for again under the same idempotency key, so the processor answers
- * with the same one (or refuses while the first request is under way, and the payer presses again).
- */
 /** Records the processor's object on a checkout; throws when the checkout was closed meanwhile (another press replaced it), so no one is handed a payment for a closed checkout. */
 async function attachStarted(p: Payments, ctx: RunActionCtx, checkoutId: string, processorCheckoutId: string) {
   const r = await ctx.runMutation(p.component.checkouts.attach, { id: checkoutId, processorCheckoutId })
   if (r.outcome === 'already_handled' && (r.status === 'abandoned' || r.status === 'failed')) throw new Error(`Checkout ${checkoutId} was closed while it started.`)
 }
 
+/**
+ * An on-page checkout another press made and is still starting (two presses at once): its
+ * PaymentIntent or order is asked for again under the same idempotency key, so the processor answers
+ * with the same one (or refuses while the first request is under way, and the payer presses again).
+ */
 async function resume(p: Payments, ctx: RunActionCtx, c: Checkout): Promise<OnPagePayment> {
   const a = { ...c, payer: c.payer, returnPath: '', cancelPath: '', ui: 'onPage' as const }
   const made = await (
