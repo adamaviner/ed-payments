@@ -130,15 +130,27 @@ type InPlace = Pick<StripeElementsOptions, 'allowedPaymentMethodTypes' | 'paymen
  * payment form waits for an amount Stripe takes (a whole number of cents above zero) before it mounts, and an amount
  * that isn't one later leaves the form at the last one; `amountOk` says whether the current one is.
  */
-function usePaymentElement(
-  publishableKey: string,
-  { amount, ...options }: Omit<StripeElementsOptions, 'appearance'>,
-  appearance: StripeAppearance | undefined,
-  onChange: () => void,
-  element: ElementOptions = ELEMENT_OPTIONS,
+function usePaymentElement({
+  publishableKey,
+  options: { amount, ...options },
+  appearance,
+  onChange = () => {},
+  element = ELEMENT_OPTIONS,
   inPlace = false,
   hold = false,
-) {
+}: {
+  publishableKey: string
+  options: Omit<StripeElementsOptions, 'appearance'>
+  appearance?: StripeAppearance
+  /** The payer changed the fields. */
+  onChange?: () => void
+  /** The Payment Element's own options: its tabs' order, the billing details it doesn't ask for. */
+  element?: ElementOptions
+  /** A new payment's form, whose intent isn't made yet: new methods or setupFutureUsage are applied in place. */
+  inPlace?: boolean
+  /** A press is under way: changes in place wait, so the form stays what the intent is made for. */
+  hold?: boolean
+}) {
   const box = useRef<HTMLDivElement>(null)
   const form = useRef<Form | null>(null)
   // Set as soon as they are made, so a new appearance reaches a form still loading.
@@ -296,7 +308,7 @@ export function StripeSaveMethod({ publishableKey, methods = [], createSetupInte
   const [error, setError] = useState<string | null>(null)
   // A method Stripe saved whose onSaved threw: used again rather than saving another, until the fields change.
   const saved = useRef<string | null>(null)
-  const { box, form, load } = usePaymentElement(publishableKey, saveMethodElementsOptions(methods), appearance, () => (saved.current = null))
+  const { box, form, load } = usePaymentElement({ publishableKey, options: saveMethodElementsOptions(methods), appearance, onChange: () => (saved.current = null) })
   const latest = useLatest({ createSetupIntent, onSaved })
 
   /** Checks the fields, then the SetupIntent, then Stripe confirms it (a bank login or 3-D Secure if needed). */
@@ -376,7 +388,7 @@ export function StripeRetryPayment({ publishableKey, amountCents, createPayment,
   const paidRef = useRef(false)
   const [paid, setPaid] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const { box, form, load } = usePaymentElement(publishableKey, retryPaymentElementsOptions(amountCents), appearance, () => {})
+  const { box, form, load } = usePaymentElement({ publishableKey, options: retryPaymentElementsOptions(amountCents), appearance })
   useReportLoad(load, onLoad)
   const latest = useLatest({ createPayment, onPaid })
 
@@ -507,15 +519,14 @@ export function StripeOnPagePayment({
   const paidRef = useRef(false)
   const [paid, setPaid] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const { box, form, load, amountOk, updated } = usePaymentElement(
+  const { box, form, load, amountOk, updated } = usePaymentElement({
     publishableKey,
-    onPagePaymentElementsOptions(amountCents, { saveForLater, methods }),
+    options: onPagePaymentElementsOptions(amountCents, { saveForLater, methods }),
     appearance,
-    () => {},
-    payer ? PAYER_FIELDS : ELEMENT_OPTIONS,
-    true,
-    busy,
-  )
+    element: payer ? PAYER_FIELDS : ELEMENT_OPTIONS,
+    inPlace: true,
+    hold: busy,
+  })
   useReportLoad(load, onLoad)
   const latest = useLatest({ start, payer, navigate })
 
