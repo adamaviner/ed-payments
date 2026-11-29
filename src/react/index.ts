@@ -8,10 +8,10 @@
 // (`auth` is passed through to its authorize.admin query), router or bundler.
 export { PaymentsAdminPage, type PaymentsAdminPageProps, type RefundQuestion } from './PaymentsAdminPage.js'
 export { checkoutReturnToken, useCheckoutReturn, type CheckoutReturn, type CheckoutReturnState } from './useCheckoutReturn.js'
-export { PaypalButtons, StripeEmbeddedCheckout, type Load, type PaypalButtonsProps, type StripeEmbeddedCheckoutProps } from './embedded.js'
+export { StripeEmbeddedCheckout, type Load, type StripeEmbeddedCheckoutProps } from './embedded.js'
+export { PAYPAL_DECLINED_NOTE, PaypalButtons, type PaypalButtonsProps } from './paypalButtons.js'
 export {
   OnPagePayment,
-  PAYPAL_DECLINED_NOTE,
   type NewOnPagePaymentProps,
   type OnPagePaymentClassNames,
   type OnPagePaymentProps,

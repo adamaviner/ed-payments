@@ -7,16 +7,17 @@
 // The app gives the words (each tab's label, button and note, a hint such as what a bank account saves) and the look
 // (classNames over the library's defaults, the processors' frames styled from usePageTheme).
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
-import { useAction, useQuery } from 'convex/react'
+import { useQuery } from 'convex/react'
 import { quote, type QuoteInputs } from '../core/fees.js'
 import type { Method, Processor } from '../core/types.js'
 import type { OnPagePayment as OnPage, StartedOnPage, StartedRedirect } from '../client/index.js'
-import { Fallback, loadScript, paypalSdkUrl, useReportLoad, useSlow, type Load } from './embedded.js'
+import { Fallback, type Load } from './embedded.js'
 import { errorMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
+import { PaypalCaptureButton } from './paypalButtons.js'
 import { StripeOnPagePayment, StripeRetryPayment, WRONG_PROCESSOR, type Payer, type RetryPaymentOutcome, type StripeAppearance } from './stripe.js'
 import type { CompleteReturnRef, QuoteInputsRef } from './types.js'
-import { Button, cn, ErrorNote } from './ui.js'
+import { cn, ErrorNote } from './ui.js'
 import { PaypalOnPagePayment, type PaypalFieldStyle } from './vault.js'
 
 /** One tab: its method and the app's words for it. */
@@ -124,9 +125,6 @@ export type OnPagePaymentProps = NewOnPagePaymentProps | RetryOnPagePaymentProps
 
 /** Said on the card tab when the server gives a card to a processor whose key the page wasn't given (stripePublishableKey / paypalClientId). */
 export const NO_CARD_HERE = 'A card can’t be taken on this page just now. Choose another way to pay.'
-
-/** Said when a PayPal payment was declined; the button stays, and its next press starts again. */
-export const PAYPAL_DECLINED_NOTE = 'PayPal couldn’t take that payment. Try again, or choose another way to pay.'
 
 /** The tabs this page can show: a processor needs its key, and a retry's card tab is Stripe's form, bank accounts included. */
 function allowedTabs(p: OnPagePaymentProps): OnPagePaymentTab[] {
@@ -270,7 +268,7 @@ function NewPanel({
       if (onPage.processor !== 'paypal' || onPage.clientId !== p.paypalClientId) throw new Error(WRONG_PROCESSOR)
       return onPage
     }
-    return <PaypalStartButton key="paypal-button" clientId={p.paypalClientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
+    return <PaypalCaptureButton key="paypal-button" clientId={p.paypalClientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
   }
   if (method === 'card' && !(processor === 'paypal' ? p.paypalClientId : p.stripePublishableKey)) return <NoCardHere processor={processor} />
   if (processor === 'paypal' && p.paypalClientId) {
@@ -323,7 +321,7 @@ function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPag
       if (!('embedded' in started) || started.embedded.clientId !== clientId) throw new Error(WRONG_PROCESSOR)
       return started.embedded
     }
-    return <PaypalStartButton key="paypal-button" clientId={clientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
+    return <PaypalCaptureButton key="paypal-button" clientId={clientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
   }
   if (!p.stripePublishableKey) return null
   const createPayment = async () => {
@@ -348,7 +346,14 @@ function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPag
   )
 }
 
-const buttonProps = (p: OnPagePaymentProps, tab: OnPagePaymentTab) => ({ completeReturn: p.completeReturn, navigate: p.navigate, disabled: p.disabled, style: p.paypalButtonStyle, note: tab.note })
+const buttonProps = (p: OnPagePaymentProps, tab: OnPagePaymentTab) => ({
+  completeReturn: p.completeReturn,
+  paypalOnly: true,
+  navigate: p.navigate,
+  disabled: p.disabled,
+  style: p.paypalButtonStyle,
+  note: tab.note,
+})
 
 /** The fallback that starts the same payment as a redirect (the app's startRedirect) and goes to the processor's page. */
 function RedirectFallback({
@@ -383,112 +388,4 @@ function RedirectFallback({
       }
     })
   return <Fallback load={load} processor={processor} onFallback={() => void redirect()} disabled={busy || p.disabled} error={error} className={className} />
-}
-
-// The parts of PayPal's SDK the button uses (JS SDK v5, the buttons component).
-interface PaypalButtonSdk {
-  FUNDING?: { PAYPAL?: string }
-  Buttons(o: {
-    fundingSource?: string
-    style: Record<string, string | number>
-    createOrder: () => Promise<string>
-    onApprove: (data: { orderID: string }) => Promise<void>
-    onCancel: () => void
-    onError: (err: unknown) => void
-  }): { render(el: HTMLElement): Promise<void>; close?(): Promise<void> }
-}
-
-/**
- * PayPal's own button, whose order is made at its press (`order`, the app's start). On approval the payment is captured;
- * a decline is said and the button stays, its next press starting again. Anything else goes to the order's return page,
- * which asks the server how it stands, as PaypalButtons does.
- */
-function PaypalStartButton(a: {
-  clientId: string
-  order: () => Promise<{ orderId: string; returnUrl: string }>
-  completeReturn: CompleteReturnRef
-  navigate?: (url: string) => void
-  disabled?: boolean
-  style?: Record<string, string | number>
-  note?: string
-  onLoad: (load: Load) => void
-}) {
-  const capture = useAction(a.completeReturn)
-  const box = useRef<HTMLDivElement>(null)
-  const [load, setLoad] = useState<Load>('loading')
-  useSlow(load, setLoad)
-  useReportLoad(load, a.onLoad)
-  const [error, setError] = useState<string | null>(null)
-  // Once paid (or gone to the return page to find out), no press may start another payment.
-  const done = useRef(false)
-  const paying = useRef<{ orderId: string; returnUrl: string } | null>(null)
-  const latest = useLatest({ capture, order: a.order, navigate: a.navigate, disabled: a.disabled })
-  const styleKey = JSON.stringify(a.style ?? {})
-  const { clientId } = a
-
-  useEffect(() => {
-    let live = true
-    let rendered: ReturnType<PaypalButtonSdk['Buttons']> | null = null
-    loadScript(paypalSdkUrl(clientId), 'paypal').then(
-      () => {
-        const sdk = (window as unknown as { paypal?: PaypalButtonSdk }).paypal
-        if (!live || !box.current) return
-        if (!sdk) return setLoad('failed')
-        rendered = sdk.Buttons({
-          fundingSource: sdk.FUNDING?.PAYPAL ?? 'paypal',
-          style: { layout: 'vertical', shape: 'rect', color: 'gold', label: 'paypal', ...(JSON.parse(styleKey) as Record<string, string | number>) },
-          createOrder: async () => {
-            if (done.current || latest.current.disabled) throw new Error('This payment can’t be started now.')
-            setError(null)
-            try {
-              paying.current = await latest.current.order()
-              return paying.current.orderId
-            } catch (err) {
-              if (live) setError(errorMessage(err, 'The payment couldn’t be started. Please try again.'))
-              throw err
-            }
-          },
-          onApprove: async ({ orderID }) => {
-            const order = paying.current
-            let r: { status: string; declined?: true } | null = null
-            try {
-              r = await latest.current.capture({ processor: 'paypal', token: orderID })
-            } catch {
-              // The return page asks again and says how it stands.
-            }
-            if (r?.declined || r?.status === 'failed') {
-              if (live) setError(PAYPAL_DECLINED_NOTE)
-              return
-            }
-            done.current = true
-            if (order) navigateTo(latest.current.navigate, order.returnUrl)
-          },
-          onCancel: () => setError(null),
-          onError: (err) => {
-            console.error('payments: PayPal’s button:', err)
-            if (live) setError((said) => said ?? 'PayPal had a problem just now. Try again, or choose another way to pay.')
-          },
-        })
-        rendered.render(box.current).then(
-          () => live && setLoad('ready'),
-          () => live && setLoad('failed'),
-        )
-      },
-      () => live && setLoad('failed'),
-    )
-    return () => {
-      live = false
-      void rendered?.close?.().catch(() => {})
-    }
-  }, [clientId, styleKey, latest])
-
-  return (
-    <div className={cn('flex flex-col gap-2', a.disabled && 'pointer-events-none opacity-50')}>
-      {load !== 'ready' && load !== 'failed' && <p className="text-sm text-muted-foreground">Loading PayPal…</p>}
-      {load === 'failed' && <ErrorNote error="PayPal didn’t load. Reload the page, or use another way to pay." />}
-      <div ref={box} />
-      {a.note && <p className="text-xs text-muted-foreground">{a.note}</p>}
-      <ErrorNote error={error} />
-    </div>
-  )
 }
