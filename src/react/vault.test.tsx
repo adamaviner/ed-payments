@@ -206,3 +206,17 @@ test('PayPal button: a ConvexError from onSaved is said as its sentence', async 
   await act(() => buttons[0].onApprove({ vaultSetupToken: 'S2' }))
   expect(screen.getByRole('alert').textContent).toBe('That PayPal account is someone else’s.')
 })
+
+test('PayPal button: while the app says disabled, a press (a keyboard one gets past the dimmed box) makes no setup token and says nothing', async () => {
+  const createSetupToken = vi.fn(() => Promise.resolve('SETUP4'))
+  const { rerender } = render(<PaypalSaveButton clientId="client-1" createSetupToken={createSetupToken} onSaved={() => Promise.resolve()} disabled />)
+  await finishScript(paypalVaultSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => {
+    buttons[0].onError(await buttons[0].createVaultSetupToken().catch((e: unknown) => e))
+  })
+  expect(createSetupToken).not.toHaveBeenCalled()
+  expect(screen.queryByRole('alert')).toBeNull()
+  rerender(<PaypalSaveButton clientId="client-1" createSetupToken={createSetupToken} onSaved={() => Promise.resolve()} />)
+  await act(async () => expect(await buttons[0].createVaultSetupToken()).toBe('SETUP4'))
+})

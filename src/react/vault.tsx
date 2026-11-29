@@ -11,8 +11,9 @@ import { loadScript, useReportLoad, useSlow, type Load } from './embedded.js'
 import { useAction } from 'convex/react'
 import type { EmbeddedPayment, OnPagePayment } from '../client/index.js'
 import { errorMessage } from './errors.js'
-import { useLatest, useOneAtATime } from './hooks.js'
+import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import type { CompleteReturnRef } from './types.js'
+import { PaypalButton, type ButtonWords, type PaypalButtonsSdk } from './paypalButtons.js'
 import { WRONG_PROCESSOR } from './stripe.js'
 import { Button, cn, ErrorNote } from './ui.js'
 
@@ -39,22 +40,13 @@ interface CardFieldsInstance {
   CVVField(o?: Record<string, unknown>): Rendered
   submit(): Promise<void>
 }
-interface VaultSdk {
+interface VaultSdk extends PaypalButtonsSdk {
   CardFields(o: {
     createVaultSetupToken: () => Promise<string>
     onApprove: (data: { vaultSetupToken: string }) => Promise<void>
     onError: (err: unknown) => void
     style?: Record<string, unknown>
   }): CardFieldsInstance
-  Buttons(o: {
-    fundingSource?: string
-    style: Record<string, string | number>
-    createVaultSetupToken: () => Promise<string>
-    onApprove: (data: { vaultSetupToken: string }) => Promise<void>
-    onCancel: () => void
-    onError: (err: unknown) => void
-  }): Rendered
-  FUNDING?: { PAYPAL?: string }
 }
 const vaultSdk = () => (window as unknown as Record<string, VaultSdk | undefined>)[PAYPAL_VAULT_NAMESPACE]
 
@@ -267,72 +259,33 @@ export interface PaypalSaveButtonProps {
 
 /** PayPal's button: the buyer logs in to PayPal and agrees to be charged later; then onSaved. */
 export function PaypalSaveButton({ clientId, createSetupToken, onSaved, disabled, className }: PaypalSaveButtonProps) {
-  const box = useRef<HTMLDivElement>(null)
-  const [load, setLoad] = useState<Load>('loading')
-  const [error, setError] = useState<string | null>(null)
-  useSlow(load, setLoad)
-  const latest = useLatest({ createSetupToken, onSaved })
-
-  useEffect(() => {
-    let live = true
-    let buttons: Rendered | null = null
-    // What the app's createSetupToken threw: PayPal only reports it to onError, which would otherwise blame PayPal.
-    let setupError: unknown = null
-    loadVaultSdk(clientId).then(
-      () => {
-        const sdk = vaultSdk()
-        if (!live || !box.current) return
-        if (!sdk) return setLoad('failed')
-        buttons = sdk.Buttons({
-          fundingSource: sdk.FUNDING?.PAYPAL ?? 'paypal',
-          style: { layout: 'horizontal', shape: 'rect', color: 'gold', label: 'paypal', tagline: 0 },
-          createVaultSetupToken: async () => {
-            setError(null)
-            setupError = null
-            try {
-              return await latest.current.createSetupToken()
-            } catch (err) {
-              setupError = err
-              throw err
-            }
-          },
-          onApprove: async ({ vaultSetupToken }) => {
-            try {
-              await latest.current.onSaved(vaultSetupToken)
-            } catch (err) {
-              setError(errorMessage(err, 'Your PayPal account couldn’t be saved. Please try again.'))
-            }
-          },
-          onCancel: () => setError(null),
-          onError: (err) => {
-            if (!setupError) console.warn('payments: PayPal button:', err)
-            setError(setupError ? errorMessage(setupError, PAYPAL_PROBLEM) : PAYPAL_PROBLEM)
-          },
-        })
-        buttons.render(box.current).then(
-          () => live && setLoad('ready'),
-          () => live && setLoad('failed'),
-        )
-      },
-      () => live && setLoad('failed'),
-    )
-    return () => {
-      live = false
-      void buttons?.close?.().catch(() => {})
-    }
-  }, [clientId, latest])
-
   return (
-    <div className={cn('flex flex-col gap-2', disabled && 'pointer-events-none opacity-50', className)} aria-disabled={disabled || undefined}>
-      {load !== 'ready' && load !== 'failed' && <p className="text-sm text-muted-foreground">Loading PayPal…</p>}
-      {load === 'failed' && <ErrorNote error="PayPal didn’t load. Reload the page, or use a card." />}
-      <div ref={box} />
-      <ErrorNote error={error} />
-    </div>
+    <PaypalButton
+      renderKey={clientId}
+      sdk={async () => {
+        await loadVaultSdk(clientId)
+        return vaultSdk()
+      }}
+      makes="setupToken"
+      create={createSetupToken}
+      approve={async (setupTokenId, _actions, say) => {
+        try {
+          await onSaved(setupTokenId)
+        } catch (err) {
+          say(errorMessage(err, 'Your PayPal account couldn’t be saved. Please try again.'))
+        }
+      }}
+      paypalOnly
+      style={{ layout: 'horizontal', shape: 'rect', color: 'gold', label: 'paypal', tagline: 0 }}
+      words={SAVE_WORDS}
+      disabled={disabled}
+      className={className}
+    />
   )
 }
 
 const PAYPAL_PROBLEM = 'PayPal had a problem just now. Try again, or use a card.'
+const SAVE_WORDS: ButtonWords = { startFailed: PAYPAL_PROBLEM, problem: PAYPAL_PROBLEM, failed: 'PayPal didn’t load. Reload the page, or use a card.' }
 
 export const PAYPAL_CARD_PAY_NAMESPACE = 'paypalCardPay'
 
@@ -443,7 +396,7 @@ function useCardPayment(a: {
       }
       doneRef.current = true
       setDone(true)
-      ;(latest.current.navigate ?? ((u: string) => window.location.assign(u)))(order.returnUrl)
+      navigateTo(latest.current.navigate, order.returnUrl)
     })
 
   return { boxes, load, error, busy: busy || done, submit }

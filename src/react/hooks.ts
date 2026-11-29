@@ -12,6 +12,12 @@ export function useLatest<T>(value: T) {
   return ref
 }
 
+/** Goes to `url` with the app's navigate (its router), else with a full page load. */
+export function navigateTo(navigate: ((url: string) => void) | undefined, url: string) {
+  if (navigate) navigate(url)
+  else window.location.assign(url)
+}
+
 /**
  * Runs one submit at a time. The check is on a ref, not on `busy`: two clicks in the same tick both
  * see the old state, and a second submit could pay or save twice (useSaver does the same).

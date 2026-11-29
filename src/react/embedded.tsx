@@ -4,14 +4,12 @@
 // and both end on the app's return page, as a redirect would. The processors' scripts are loaded from
 // their own sites, as both require. If a script doesn't load (an ad blocker, a bad connection), the
 // buyer is offered `onFallback`: the app starts the same payment as a redirect.
-import { useAction } from 'convex/react'
 import { useEffect, useRef, useState } from 'react'
 import type { EmbeddedPayment } from '../client/index.js'
-import type { CompleteReturnRef } from './types.js'
+import type { Processor } from '../core/types.js'
 import { useLatest } from './hooks.js'
 import { Button, cn, ErrorNote } from './ui.js'
 
-type PaypalPayment = Extract<EmbeddedPayment, { processor: 'paypal' }>
 type StripePayment = Extract<EmbeddedPayment, { processor: 'stripe' }>
 
 /** Stripe.js for the API version the library calls (2026-10-28.endive); Stripe versions its script by name. */
@@ -70,21 +68,6 @@ export function loadScript(src: string, global: string, attributes: Record<strin
 }
 
 // The few parts of the processors' browser objects used here.
-interface PaypalButtons {
-  render(el: HTMLElement): Promise<void>
-  close?(): Promise<void>
-}
-interface PaypalSdk {
-  FUNDING?: { PAYPAL?: string }
-  Buttons(o: {
-    fundingSource?: string
-    style: Record<string, string | number>
-    createOrder: () => Promise<string>
-    onApprove: (data: { orderID: string }, actions: { restart?: () => Promise<void> }) => Promise<void>
-    onCancel: () => void
-    onError: (err: unknown) => void
-  }): PaypalButtons
-}
 interface StripeEmbeddedPage {
   mount(el: HTMLElement): void
   destroy?(): void
@@ -92,8 +75,7 @@ interface StripeEmbeddedPage {
 interface StripeJs {
   createEmbeddedCheckoutPage(o: { fetchClientSecret: () => Promise<string> }): Promise<StripeEmbeddedPage>
 }
-type Globals = { paypal?: PaypalSdk; Stripe?: (publishableKey: string) => StripeJs }
-const globals = () => window as unknown as Globals
+const stripeGlobal = () => (window as unknown as { Stripe?: (publishableKey: string) => StripeJs }).Stripe
 
 /** The page's embedded Checkout, made or being made (null: none). */
 let lastStripePage: Promise<StripeEmbeddedPage | null> = Promise.resolve(null)
@@ -112,16 +94,24 @@ function destroyPage(page: StripeEmbeddedPage | null) {
 
 export type Load = 'loading' | 'slow' | 'ready' | 'failed'
 
-/** "Having trouble?" with the redirect, shown when the script is slow or failed. */
-function Fallback({ load, site, onFallback }: { load: Load; site: string; onFallback?: () => void }) {
-  if (!onFallback || (load !== 'slow' && load !== 'failed')) return null
+const SITE: Record<Processor, string> = { stripe: 'Stripe’s site', paypal: 'PayPal’s site' }
+
+/**
+ * "Having trouble?" with the processor's own page, shown when its script is slow or failed: the one fallback of every
+ * form on the page (the embedded ones, OnPagePayment's). `error` is what the press got back, when the caller starts the redirect itself.
+ */
+export function Fallback(a: { load: Load; processor: Processor; onFallback?: () => void; disabled?: boolean; error?: string | null; className?: string }) {
+  if (!a.onFallback || (a.load !== 'slow' && a.load !== 'failed')) return null
   return (
-    <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-      {load === 'failed' ? `The payment form didn’t load.` : 'Having trouble?'}
-      <Button variant="outline" onClick={onFallback}>
-        Pay on {site} instead
-      </Button>
-    </p>
+    <div className={cn('flex flex-col gap-1', a.className)}>
+      <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        {a.load === 'failed' ? 'The payment form didn’t load.' : 'Having trouble?'}
+        <Button variant="outline" disabled={a.disabled} onClick={a.onFallback}>
+          Pay on {SITE[a.processor]} instead
+        </Button>
+      </p>
+      <ErrorNote error={a.error} />
+    </div>
   )
 }
 
@@ -140,86 +130,6 @@ export function useSlow(load: Load, setLoad: (l: Load) => void) {
     const t = setTimeout(() => setLoad('slow'), SLOW_MS)
     return () => clearTimeout(t)
   }, [load, setLoad])
-}
-
-export interface PaypalButtonsProps {
-  payment: PaypalPayment
-  /** The app's `completeReturn` (from payments.publicApi()): captures the payment when the buyer approves. */
-  completeReturn: CompleteReturnRef
-  /** Starts the same payment as a redirect and sends the buyer there; offered if PayPal's script doesn't load. */
-  onFallback?: () => void
-  /** Goes to the return page once paid. Default: a full page load (the app's return page asks again). */
-  navigate?: (url: string) => void
-  className?: string
-}
-
-/**
- * PayPal's buttons for an embedded PayPal checkout: the PayPal button and "Debit or Credit Card"
- * (which opens PayPal's card form in the page). On approval the payment is captured at once; if
- * PayPal declines the card, the buyer is told and the buttons let them choose again. Then the buyer
- * goes to the return page with PayPal's token, which shows the outcome as after a redirect.
- */
-export function PaypalButtons({ payment, completeReturn, onFallback, navigate, className }: PaypalButtonsProps) {
-  const capture = useAction(completeReturn)
-  const box = useRef<HTMLDivElement>(null)
-  const [load, setLoad] = useState<Load>('loading')
-  const [note, setNote] = useState<string | null>(null)
-  useSlow(load, setLoad)
-  const latest = useLatest({ capture, navigate })
-
-  const { orderId, clientId, returnUrl, only } = payment
-  useEffect(() => {
-    let live = true
-    let buttons: PaypalButtons | null = null
-    const go = (url: string) => (latest.current.navigate ?? ((u: string) => window.location.assign(u)))(url)
-    loadScript(paypalSdkUrl(clientId), 'paypal').then(
-      () => {
-        const sdk = globals().paypal
-        if (!live || !box.current) return
-        if (!sdk) return setLoad('failed')
-        buttons = sdk.Buttons({
-          // An order that saves a PayPal account for a schedule names its payment_source: only PayPal's own button can pay it.
-          ...(only === 'paypal' ? { fundingSource: sdk.FUNDING?.PAYPAL ?? 'paypal' } : {}),
-          style: { layout: 'vertical', shape: 'rect', color: 'gold', label: 'paypal' },
-          createOrder: () => Promise.resolve(orderId),
-          onApprove: async (data, actions) => {
-            setNote(null)
-            let declined = false
-            try {
-              declined = !!(await latest.current.capture({ processor: 'paypal', token: data.orderID }))?.declined
-            } catch {
-              // The return page asks again and says how it stands.
-            }
-            if (declined && actions.restart) {
-              setNote('PayPal couldn’t take that payment. Try another card or way to pay.')
-              return await actions.restart()
-            }
-            go(returnUrl)
-          },
-          onCancel: () => setNote(null),
-          onError: () => setNote('PayPal had a problem just now. Try again, or choose another way to pay.'),
-        })
-        buttons.render(box.current).then(
-          () => live && setLoad('ready'),
-          () => live && setLoad('failed'),
-        )
-      },
-      () => live && setLoad('failed'),
-    )
-    return () => {
-      live = false
-      void buttons?.close?.().catch(() => {})
-    }
-  }, [orderId, clientId, returnUrl, only, latest])
-
-  return (
-    <div className={cn('flex flex-col gap-3', className)}>
-      {load !== 'ready' && load !== 'failed' && <p className="text-sm text-muted-foreground">Loading PayPal…</p>}
-      <div ref={box} />
-      <ErrorNote error={note} />
-      <Fallback load={load} site="PayPal’s site" onFallback={onFallback} />
-    </div>
-  )
 }
 
 export interface StripeEmbeddedCheckoutProps {
@@ -251,7 +161,7 @@ export function StripeEmbeddedCheckout({ payment, publishableKey, onFallback, cl
     const making = lastStripePage.then(async (before) => {
       destroyPage(before)
       await loadScript(STRIPE_JS, 'Stripe')
-      const make = globals().Stripe
+      const make = stripeGlobal()
       if (!make) throw new Error('Stripe.js loaded without Stripe.')
       if (!live) return null
       return await make(publishableKey).createEmbeddedCheckoutPage({ fetchClientSecret: () => Promise.resolve(clientSecret) })
@@ -300,7 +210,7 @@ export function StripeEmbeddedCheckout({ payment, publishableKey, onFallback, cl
     <div className={cn('flex flex-col gap-3', className)}>
       {load !== 'ready' && load !== 'failed' && <p className="text-sm text-muted-foreground">Loading the payment form…</p>}
       <div ref={box} />
-      <Fallback load={load} site="Stripe’s site" onFallback={onFallback} />
+      <Fallback load={load} processor="stripe" onFallback={onFallback} />
     </div>
   )
 }
