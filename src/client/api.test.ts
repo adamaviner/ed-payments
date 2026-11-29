@@ -369,6 +369,13 @@ describe('rate limits on the saved-method entries', () => {
     tokens.set(t, made)
     return made
   }
+  // cancelCheckout counts per checkout too, so its row cancels one real checkout again and again.
+  const checkouts = new WeakMap<object, Promise<string>>()
+  const checkoutFor = (t: ReturnType<typeof createTest>) => {
+    const made = checkouts.get(t) ?? t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'u1@example.org' }).then(({ checkoutId }) => checkoutId)
+    checkouts.set(t, made)
+    return made
+  }
   let gifts = 0
   const cases: [string, number, (t: ReturnType<typeof createTest>) => Promise<unknown>][] = [
     ['savedMethods', 12, (t) => t.action(api.bids.methods, { user: 'u1' })],
@@ -377,7 +384,12 @@ describe('rate limits on the saved-method entries', () => {
     ['changeScheduleMethod', 3, (t) => t.action(api.monthly.changeMethod, { scheduleId: 'nothing', paymentMethodId: 'pm_nobody' })],
     ['startOnPage', 3, (t) => t.action(api.give.onPage, { processor: 'stripe', method: 'card', email: 'u1@example.org', gift: `g${gifts++}` })],
     ['completeReturn', 12, async (t) => await t.action(api.payments.completeReturn, { processor: 'stripe', token: await tokenFor(t) })],
+    ['cancelCheckout', 12, async (t) => await t.action(api.payments.cancelCheckout, { checkoutId: await checkoutFor(t) })],
   ]
+  test('every publicApi entry has a row, but quoteInputs: a query, which can’t count a try (it writes nothing), reads no table and asks no processor', () => {
+    expect(Object.keys(payments.publicApi()).sort()).toEqual(['completeReturn', 'cancelCheckout', 'quoteInputs'].sort())
+    expect(cases.map(([name]) => name)).toEqual(expect.arrayContaining(['completeReturn', 'cancelCheckout']))
+  })
   test.each(cases)('%s is limited per payer', async (_name, allowed, call) => {
     const t = createTest()
     for (let i = 0; i < allowed; i++) {
