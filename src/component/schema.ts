@@ -163,6 +163,7 @@ export default defineSchema({
     .index('by_processorCheckoutId', ['processorCheckoutId'])
     .index('by_paymentRef', ['paymentRef'])
     .index('by_ref', ['ref.type', 'ref.id'])
+    .index('by_app_ref_purpose_status', ['app', 'ref.type', 'ref.id', 'purpose', 'status'])
     .index('by_createdAt', ['createdAt'])
     .index('by_status_createdAt', ['status', 'createdAt'])
     .index('by_retryOf', ['retryOf'])
@@ -351,6 +352,15 @@ export default defineSchema({
   })
     .index('by_disputeId', ['processor', 'disputeId'])
     .index('by_checkout', ['checkoutId']),
+
+  /**
+   * PayPal orders an on-page checkout moved on from (reorder), so a buyer returning with an old order's token is told of
+   * the new one from this table, without asking PayPal about a token. Kept 30 days, far past an order's life.
+   */
+  formerOrders: defineTable({
+    checkoutId: v.id('checkouts'),
+    orderId: v.string(),
+  }).index('by_orderId', ['orderId']),
 
   /** Webhook deliveries seen, so a repeat is answered at once. Kept 30 days. */
   events: defineTable({

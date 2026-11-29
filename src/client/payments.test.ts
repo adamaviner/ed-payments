@@ -39,16 +39,17 @@ function setup() {
     const res = await t.fetch(path, init)
     return { status: res.status, text: await res.text() }
   }
-  const buy = (a: { processor: 'stripe' | 'paypal'; method: 'card' | 'ach' | 'paypal'; amountCents?: number; email?: string; context?: unknown; expiresAt?: number }) => t.action(api.shop.buy, a)
+  const buy = (a: { processor: 'stripe' | 'paypal'; method: 'card' | 'ach' | 'paypal'; amountCents?: number; email?: string; context?: unknown; expiresAt?: number; refId?: string }) =>
+    t.action(api.shop.buy, a)
   const issues = () => t.query(api.shop.issues, {})
   const later = (ms: number) => vi.setSystemTime(Date.now() + ms)
-  const stripeCheckout = async (o: { method?: 'card' | 'ach'; amountCents?: number; context?: unknown } = {}) => {
-    const { checkoutId } = await buy({ processor: 'stripe', method: o.method ?? 'card', amountCents: o.amountCents, context: o.context })
+  const stripeCheckout = async (o: { method?: 'card' | 'ach'; amountCents?: number; context?: unknown; refId?: string } = {}) => {
+    const { checkoutId } = await buy({ processor: 'stripe', method: o.method ?? 'card', amountCents: o.amountCents, context: o.context, refId: o.refId })
     const c = await status(checkoutId)
     return { checkoutId, sessionId: c.processorCheckoutId! }
   }
-  const paypalCheckout = async (o: { amountCents?: number; context?: unknown } = {}) => {
-    const { checkoutId } = await buy({ processor: 'paypal', method: 'card', amountCents: o.amountCents, context: o.context })
+  const paypalCheckout = async (o: { amountCents?: number; context?: unknown; refId?: string } = {}) => {
+    const { checkoutId } = await buy({ processor: 'paypal', method: 'card', amountCents: o.amountCents, context: o.context, refId: o.refId })
     return { checkoutId, orderId: (await status(checkoutId)).processorCheckoutId! }
   }
   return { t, pay, status, calls, post, buy, issues, later, stripeCheckout, paypalCheckout }
@@ -125,7 +126,7 @@ describe('Stripe checkouts', () => {
     expect((await status(a.checkoutId)).status).toBe('processing')
     await post('/stripe/webhook', await stripe.settleBank(a.sessionId, true))
     expect((await status(a.checkoutId)).status).toBe('paid')
-    const b = await stripeCheckout({ method: 'ach' })
+    const b = await stripeCheckout({ method: 'ach', refId: 'o2' })
     await post('/stripe/webhook', await stripe.pay(b.sessionId))
     await post('/stripe/webhook', await stripe.settleBank(b.sessionId, false))
     expect(await status(b.checkoutId)).toMatchObject({ status: 'failed', lastError: 'The bank payment failed.' })
@@ -192,8 +193,8 @@ describe('Stripe checkouts', () => {
     const { buy } = setup()
     await expect(buy({ processor: 'stripe', method: 'paypal' })).rejects.toThrow(/doesn’t take paypal/)
     await expect(buy({ processor: 'paypal', method: 'ach' })).rejects.toThrow(/doesn’t take ach/)
-    for (let i = 0; i < 3; i++) await buy({ processor: 'stripe', method: 'card', email: 'eve@example.org' })
-    await expect(buy({ processor: 'stripe', method: 'card', email: 'eve@example.org' })).rejects.toThrow(/Too many tries/)
+    for (let i = 0; i < 3; i++) await buy({ processor: 'stripe', method: 'card', email: 'eve@example.org', refId: `o${i}` })
+    await expect(buy({ processor: 'stripe', method: 'card', email: 'eve@example.org', refId: 'o3' })).rejects.toThrow(/Too many tries/)
   })
 })
 
@@ -333,7 +334,7 @@ describe('PayPal checkouts', () => {
     expect(await t.action(api.shop.back, { processor: 'paypal', token: a.orderId })).toEqual({ checkoutId: a.checkoutId, status: 'paid' })
     expect(await t.action(api.shop.back, { processor: 'paypal', token: a.orderId })).toEqual({ checkoutId: a.checkoutId, status: 'paid' })
     // Captured at PayPal (by an earlier attempt that died before recording it); the late approval webhook gets ORDER_ALREADY_CAPTURED.
-    const b = await paypalCheckout()
+    const b = await paypalCheckout({ refId: 'o2' })
     const stale = pp.approve(b.orderId)
     await pp.fetch(`https://api-m.sandbox.paypal.com/v2/checkout/orders/${b.orderId}/capture`, { method: 'POST' })
     expect(await post('/paypal/webhook', stale)).toEqual({ status: 200, text: 'handled' })
@@ -476,12 +477,12 @@ describe('embedded checkouts (shown on the app’s own page)', () => {
     pp.approve(byReturn.embedded.orderId)
     expect(await t.action(api.shop.back, { processor: 'paypal', token: byReturn.embedded.orderId })).toMatchObject({ status: 'paid' })
     expect(await status(byReturn.checkoutId)).toMatchObject({ method: 'paypal' })
-    const byWebhook = await t.action(api.shop.buyEmbedded, { processor: 'paypal', method: 'card', email: 'bo@example.org' })
+    const byWebhook = await t.action(api.shop.buyEmbedded, { processor: 'paypal', method: 'card', email: 'bo@example.org', refId: 'o2' })
     if (byWebhook.embedded.processor !== 'paypal') throw new Error('expected PayPal')
     await post('/paypal/webhook', pp.approve(byWebhook.embedded.orderId))
     expect(await status(byWebhook.checkoutId)).toMatchObject({ status: 'paid', method: 'paypal' })
     expect((await calls('onPaid')).map((c) => c.args.method)).toEqual(['paypal', 'paypal'])
-    const byCard = await t.action(api.shop.buyEmbedded, { processor: 'paypal', method: 'card', email: 'cy@example.org' })
+    const byCard = await t.action(api.shop.buyEmbedded, { processor: 'paypal', method: 'card', email: 'cy@example.org', refId: 'o3' })
     if (byCard.embedded.processor !== 'paypal') throw new Error('expected PayPal')
     pp.approve(byCard.embedded.orderId, { with: 'card' })
     await t.action(api.shop.back, { processor: 'paypal', token: byCard.embedded.orderId })
@@ -507,11 +508,11 @@ describe('embedded checkouts (shown on the app’s own page)', () => {
 
   test('cancel (Edit): the Stripe session is expired at Stripe, the checkout abandoned, and the buyer’s start given back once', async () => {
     const { t, status } = setup()
-    const start = () => t.action(api.shop.buyEmbedded, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
-    const first = await start()
-    await start()
-    await start()
-    await expect(start()).rejects.toThrow(/Too many tries/)
+    const start = (refId: string) => t.action(api.shop.buyEmbedded, { processor: 'stripe', method: 'card', email: 'eve@example.org', refId })
+    const first = await start('o1')
+    await start('o2')
+    await start('o3')
+    await expect(start('o4')).rejects.toThrow(/Too many tries/)
 
     expect(await t.action(api.payments.cancelCheckout, { checkoutId: first.checkoutId })).toEqual({ status: 'abandoned' })
     const c = await status(first.checkoutId)
@@ -519,8 +520,8 @@ describe('embedded checkouts (shown on the app’s own page)', () => {
     expect(stripe.calls.some((x) => x.path === `/v1/checkout/sessions/${c.processorCheckoutId}/expire`)).toBe(true)
     // Closing it again changes nothing and gives nothing more back.
     expect(await t.action(api.payments.cancelCheckout, { checkoutId: first.checkoutId })).toEqual({ status: 'abandoned' })
-    await start()
-    await expect(start()).rejects.toThrow(/Too many tries/)
+    await start('o5')
+    await expect(start('o6')).rejects.toThrow(/Too many tries/)
   })
 
   test('cancel (Edit): a PayPal order is abandoned, and approving it afterwards captures nothing', async () => {
@@ -607,11 +608,12 @@ describe('on-page payments (made at the payer’s press on the app’s own form)
       amountCents?: number
       replaces?: string
       refId?: string
+      purpose?: string
       email?: string
       expiresAt?: number
       name?: string
       description?: string
-      context?: { buyer?: string }
+      context?: { buyer?: string; paid?: { refuse: string } }
       returnPath?: string
       limitKey?: string
     },
@@ -686,8 +688,8 @@ describe('on-page payments (made at the payer’s press on the app’s own form)
     expect((await status(first.checkoutId)).status).toBe('paid')
     expect(await calls('onPaid')).toHaveLength(1)
     // The payer's own starts were never used up by the presses.
-    await onPage(t, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
-    await onPage(t, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
+    await onPage(t, { processor: 'stripe', method: 'card', email: 'eve@example.org', refId: 'o2' })
+    await onPage(t, { processor: 'stripe', method: 'card', email: 'eve@example.org', refId: 'o3' })
   })
 
   test('Stripe: a changed amount or method closes the last press’s payment (canceled at Stripe, its start given back) and starts afresh', async () => {
@@ -794,8 +796,8 @@ describe('on-page payments (made at the payer’s press on the app’s own form)
     expect(await t.action(api.shop.back, { processor: 'paypal', token: newOrder })).toEqual({ checkoutId: first.checkoutId, status: 'paid' })
     expect(await calls('onPaid')).toHaveLength(1)
     // No start was counted for the new order: the payer still has two more.
-    await onPage(t, { processor: 'paypal', method: 'card', email: 'eve@example.org' })
-    await onPage(t, { processor: 'paypal', method: 'card', email: 'eve@example.org' })
+    await onPage(t, { processor: 'paypal', method: 'card', email: 'eve@example.org', refId: 'o2' })
+    await onPage(t, { processor: 'paypal', method: 'card', email: 'eve@example.org', refId: 'o3' })
   })
 
   test('replaces: a changed payer, description, context or return page is not reused; the last press’s payment is closed and a fresh one started', async () => {
@@ -835,6 +837,16 @@ describe('on-page payments (made at the payer’s press on the app’s own form)
     pp.refuse()
     const newOrder = (await status(first.checkoutId)).processorCheckoutId!
     expect(newOrder).not.toBe(oldOrder)
+    const oldReads = () => pp.calls.filter((x) => x.method === 'GET' && x.path === `/v2/checkout/orders/${oldOrder}`).length
+    const before = oldReads()
+    expect(await t.action(api.payments.completeReturn, { processor: 'paypal', token: oldOrder })).toEqual({
+      status: 'pending',
+      purpose: 'order',
+      ref: { type: 'offering', id: 'o1' },
+      declined: true,
+      reordered: true,
+    })
+    expect(oldReads()).toBe(before)
     expect(await onPage(t, { processor: 'paypal', method: 'card', replaces: first.checkoutId })).toMatchObject({ checkoutId: first.checkoutId, reused: true, onPage: { orderId: newOrder } })
     expect(await post('/paypal/webhook', pp.approve(newOrder))).toEqual({ status: 200, text: 'handled' })
     expect((await status(first.checkoutId)).status).toBe('paid')
@@ -872,8 +884,8 @@ describe('on-page payments (made at the payer’s press on the app’s own form)
     pp.approveWithCard(newOrder)
     expect(await t.action(api.shop.back, { processor: 'paypal', token: newOrder })).toEqual({ checkoutId: first.checkoutId, status: 'paid' })
     expect(await calls('onPaid')).toHaveLength(1)
-    await onPage(t, { processor: 'paypal', method: 'card', email: 'eve@example.org' })
-    await onPage(t, { processor: 'paypal', method: 'card', email: 'eve@example.org' })
+    await onPage(t, { processor: 'paypal', method: 'card', email: 'eve@example.org', refId: 'o2' })
+    await onPage(t, { processor: 'paypal', method: 'card', email: 'eve@example.org', refId: 'o3' })
   })
 
   test('PayPal: a card declined in a background capture (webhook) is re-ordered; the new order’s background capture isn’t answered with the old one’s', async () => {
@@ -1111,6 +1123,114 @@ describe('on-page payments (made at the payer’s press on the app’s own form)
     expect((await status(first.checkoutId)).status).toBe('abandoned')
     expect(await status(next.checkoutId)).toMatchObject({ status: 'pending', amountCents: 4000 })
   })
+  test('one payment per thing: a start with no replaces for a thing already paid is refused, whatever the ui; one on its way too; a part named in purpose is its own thing', async () => {
+    const { t, post, status, buy } = setup()
+    const paid = await onPage(t, { processor: 'stripe', method: 'card' })
+    await post('/stripe/webhook', await stripe.confirm((await status(paid.checkoutId)).processorCheckoutId!))
+    expect((await status(paid.checkoutId)).status).toBe('paid')
+    await expect(onPage(t, { processor: 'stripe', method: 'card' })).rejects.toThrow('This is already paid.')
+    await expect(onPage(t, { processor: 'paypal', method: 'card', amountCents: 999, email: 'other@example.org' })).rejects.toThrow('This is already paid.')
+    await expect(buy({ processor: 'stripe', method: 'card' })).rejects.toThrow('This is already paid.')
+    expect(intentsMade()).toHaveLength(1)
+    expect(pp.orders()).toHaveLength(0)
+    expect(await onPage(t, { processor: 'stripe', method: 'card', purpose: 'deposit' })).toMatchObject({ reused: false })
+
+    const bank = await onPage(t, { processor: 'stripe', method: 'ach', refId: 'o2' })
+    await post('/stripe/webhook', await stripe.confirm((await status(bank.checkoutId)).processorCheckoutId!, 'bank'))
+    expect((await status(bank.checkoutId)).status).toBe('processing')
+    await expect(onPage(t, { processor: 'stripe', method: 'card', refId: 'o2' })).rejects.toThrow('A payment for this is already on its way.')
+  })
+
+  test('one payment per thing: a start with no replaces joins the thing’s open checkout, reused when nothing changed, else closed and replaced, whatever the ui', async () => {
+    const { t, status, buy } = setup()
+    const first = await onPage(t, { processor: 'stripe', method: 'card' })
+    expect(await onPage(t, { processor: 'stripe', method: 'card' })).toEqual({ ...first, reused: true })
+    expect(intentsMade()).toHaveLength(1)
+    const changed = await onPage(t, { processor: 'stripe', method: 'card', amountCents: 3000 })
+    expect(changed.reused).toBe(false)
+    expect(await status(first.checkoutId)).toMatchObject({ status: 'abandoned' })
+    const redirect = await buy({ processor: 'stripe', method: 'card', amountCents: 3000 })
+    expect(redirect.checkoutId).not.toBe(changed.checkoutId)
+    expect(await status(changed.checkoutId)).toMatchObject({ status: 'abandoned' })
+    expect(await status(redirect.checkoutId)).toMatchObject({ status: 'pending' })
+    const back = await onPage(t, { processor: 'stripe', method: 'card', amountCents: 3000 })
+    expect(back.reused).toBe(false)
+    expect(await status(redirect.checkoutId)).toMatchObject({ status: 'abandoned' })
+    const session = (await status(redirect.checkoutId)).processorCheckoutId
+    expect(stripe.calls.some((x) => x.path === `/v1/checkout/sessions/${session}/expire`)).toBe(true)
+  })
+
+  test('one payment per thing: a cancelled, expired, failed or turned-away payment, or one refunded in full, doesn’t stop a new start; one partly refunded does', async () => {
+    const { t, post, status, later } = setup()
+    const pi = async (id: string) => (await status(id)).processorCheckoutId!
+
+    const cancelled = await onPage(t, { processor: 'stripe', method: 'card', refId: 'c1', email: 'c1@example.org' })
+    await t.action(api.payments.cancelCheckout, { checkoutId: cancelled.checkoutId })
+    expect(await onPage(t, { processor: 'stripe', method: 'card', refId: 'c1', email: 'c1@example.org' })).toMatchObject({ reused: false })
+
+    later(MIN)
+    const expired = await onPage(t, { processor: 'stripe', method: 'card', refId: 'e1', email: 'e1@example.org', expiresAt: Date.now() + 30 * MIN })
+    later(31 * MIN)
+    await t.action(internal.paymentsWorker.sweep, {})
+    expect((await status(expired.checkoutId)).status).toBe('abandoned')
+    expect(await onPage(t, { processor: 'stripe', method: 'card', refId: 'e1', email: 'e1@example.org' })).toMatchObject({ reused: false })
+
+    later(MIN)
+    const bounced = await onPage(t, { processor: 'stripe', method: 'ach', refId: 'f1', email: 'f1@example.org' })
+    await post('/stripe/webhook', await stripe.confirm(await pi(bounced.checkoutId), 'bank'))
+    await post('/stripe/webhook', await stripe.settleBank(await pi(bounced.checkoutId), false))
+    expect((await status(bounced.checkoutId)).status).toBe('failed')
+    expect(await onPage(t, { processor: 'stripe', method: 'card', refId: 'f1', email: 'f1@example.org' })).toMatchObject({ reused: false })
+
+    later(MIN)
+    const refused = await onPage(t, { processor: 'stripe', method: 'card', refId: 'r1', email: 'r1@example.org', context: { paid: { refuse: 'Sold out' } } })
+    await post('/stripe/webhook', await stripe.confirm(await pi(refused.checkoutId)))
+    expect((await status(refused.checkoutId)).status).toBe('refund_needed')
+    expect(await onPage(t, { processor: 'stripe', method: 'card', refId: 'r1', email: 'r1@example.org' })).toMatchObject({ reused: false })
+
+    later(MIN)
+    const refunded = await onPage(t, { processor: 'stripe', method: 'card', refId: 'w1', email: 'w1@example.org' })
+    await post('/stripe/webhook', await stripe.confirm(await pi(refunded.checkoutId)))
+    const part = await t.mutation(api.shop.requestRefund, { checkoutId: refunded.checkoutId, amountCents: 1000, reason: 'part' })
+    await t.action(api.shop.sendRefund, { refundId: part, skipApproval: true })
+    await expect(onPage(t, { processor: 'stripe', method: 'card', refId: 'w1', email: 'w1@example.org' })).rejects.toThrow('This is already paid.')
+    const rest = await t.mutation(api.shop.requestRefund, { checkoutId: refunded.checkoutId, reason: 'rest' })
+    await t.action(api.shop.sendRefund, { refundId: rest, skipApproval: true })
+    expect((await status(refunded.checkoutId)).refundedCents).toBe(2500)
+    expect(await onPage(t, { processor: 'stripe', method: 'card', refId: 'w1', email: 'w1@example.org' })).toMatchObject({ reused: false })
+  })
+
+  test('one payment per thing: tab B’s start closes tab A’s open checkout; whichever payment settles first is the one paid and the other is owed back', async () => {
+    const { t, post, status, calls } = setup()
+    const tabA = await onPage(t, { processor: 'stripe', method: 'card' })
+    const piA = (await status(tabA.checkoutId)).processorCheckoutId!
+    const tabB = await onPage(t, { processor: 'stripe', method: 'card', amountCents: 3000 })
+    expect(tabB.checkoutId).not.toBe(tabA.checkoutId)
+    await post('/stripe/webhook', await stripe.confirm((await status(tabB.checkoutId)).processorCheckoutId!))
+    expect((await status(tabB.checkoutId)).status).toBe('paid')
+    await post('/stripe/webhook', await stripe.confirm(piA))
+    expect(await status(tabA.checkoutId)).toMatchObject({ status: 'refund_needed' })
+    expect(await calls('onPaid')).toMatchObject([{ args: { checkoutId: tabB.checkoutId } }])
+    expect((await calls('onRefundNeeded')).map((c) => c.args)).toMatchObject([{ checkoutId: tabA.checkoutId, reason: 'This was already paid by another payment.' }])
+
+    const tabC = await onPage(t, { processor: 'stripe', method: 'card', refId: 'o2' })
+    const tabD = await onPage(t, { processor: 'stripe', method: 'card', refId: 'o2', amountCents: 3000 })
+    await post('/stripe/webhook', await stripe.confirm((await status(tabC.checkoutId)).processorCheckoutId!))
+    expect((await status(tabC.checkoutId)).status).toBe('paid')
+    await post('/stripe/webhook', await stripe.confirm((await status(tabD.checkoutId)).processorCheckoutId!))
+    expect((await status(tabD.checkoutId)).status).toBe('refund_needed')
+    expect((await calls('onPaid')).map((c) => c.args.checkoutId)).toEqual([tabB.checkoutId, tabC.checkoutId])
+  })
+
+  test('one payment per thing: two starts at once with no replaces make one checkout', async () => {
+    const { t, status } = setup()
+    const press = () => onPage(t, { processor: 'stripe', method: 'card', amountCents: 4000 })
+    const [a, b] = await Promise.all([press(), press()])
+    expect(a.checkoutId).toBe(b.checkoutId)
+    expect(a.onPage).toEqual(b.onPage)
+    expect(new Set(intentsMade().map((x) => new URLSearchParams(x.params).get('metadata[checkoutId]')))).toEqual(new Set([a.checkoutId]))
+    expect(await status(a.checkoutId)).toMatchObject({ status: 'pending', amountCents: 4000 })
+  })
 })
 
 describe('sweep', () => {
@@ -1140,7 +1260,7 @@ describe('reconcile', () => {
     const { t, post, issues, stripeCheckout } = setup()
     const a = await stripeCheckout()
     await post('/stripe/webhook', await stripe.pay(a.sessionId))
-    const b = await stripeCheckout()
+    const b = await stripeCheckout({ refId: 'o2' })
     const lost = await stripe.pay(b.sessionId)
     await t.action(internal.paymentsWorker.reconcile, {})
     expect((await issues()).map((i) => i.kind)).toEqual(['status_differs'])
@@ -1154,7 +1274,7 @@ describe('reconcile', () => {
     const a = await stripeCheckout()
     await post('/stripe/webhook', await stripe.pay(a.sessionId))
     await stripe.refundInDashboard((await status(a.checkoutId)).paymentRef!, 300)
-    const b = await stripeCheckout()
+    const b = await stripeCheckout({ refId: 'o2' })
     await post('/stripe/webhook', await stripe.pay(b.sessionId))
     stripe.forget(b.sessionId)
     stripe.paidElsewhere('test', 4000)

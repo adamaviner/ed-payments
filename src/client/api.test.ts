@@ -4,7 +4,8 @@
 import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { cronJobs } from 'convex/server'
-import { definePayments } from './index.js'
+import { quote } from '../core/fees.js'
+import { definePayments, errorText } from './index.js'
 import { app, context, crons, defined, payments, wiring } from '../testing/app.js'
 import { fakePaypal, type FakePaypal } from '../testing/fakePaypal.js'
 import { fakeStripe, type FakeStripe } from '../testing/fakeStripe.js'
@@ -149,14 +150,46 @@ describe('adminApi', () => {
 })
 
 describe('publicApi', () => {
-  test('completeReturn is rate-limited per token (or signed-in user) and in all', async () => {
+  test('completeReturn is rate-limited per checkout (or signed-in user) and in all', async () => {
     const t = createTest()
-    for (let i = 0; i < 12; i++) expect(await t.action(api.payments.completeReturn, { processor: 'stripe', token: 'cs_nothing' })).toBeNull()
-    await expect(t.action(api.payments.completeReturn, { processor: 'stripe', token: 'cs_nothing' })).rejects.toThrow(/Too many/)
-    const user = t.withIdentity({ subject: 'user-1' })
-    for (let i = 0; i < 8; i++) await user.action(api.payments.completeReturn, { processor: 'stripe', token: `cs_${i}` })
+    const tokenOf = async (email: string) => {
+      const { checkoutId } = await t.action(api.shop.buy, { processor: 'stripe', method: 'card', email, refId: email })
+      return (await t.query(api.shop.status, { id: checkoutId }))!.processorCheckoutId!
+    }
+    const [a, b] = [await tokenOf('ana@example.org'), await tokenOf('bo@example.org')]
+    for (let i = 0; i < 12; i++) expect(await t.action(api.payments.completeReturn, { processor: 'stripe', token: a })).toMatchObject({ status: 'pending' })
+    await expect(t.action(api.payments.completeReturn, { processor: 'stripe', token: a })).rejects.toThrow(/Too many/)
+    for (let i = 0; i < 8; i++) await t.action(api.payments.completeReturn, { processor: 'stripe', token: b })
     // 20 a minute for everyone together (the test app's 5, times four for the return page).
-    await expect(user.action(api.payments.completeReturn, { processor: 'stripe', token: 'cs_more' })).rejects.toThrow(/right now/)
+    await expect(t.withIdentity({ subject: 'user-1' }).action(api.payments.completeReturn, { processor: 'stripe', token: b })).rejects.toThrow(/right now/)
+  })
+
+  test('a token no checkout has (or had) is answered null at once: PayPal isn’t asked and no one’s limit is used', async () => {
+    const t = createTest()
+    for (let i = 0; i < 40; i++) {
+      expect(await t.action(api.payments.completeReturn, { processor: 'paypal', token: `5O190127TN364715${i}` })).toBeNull()
+      expect(await t.action(api.payments.completeReturn, { processor: 'stripe', token: `cs_made_up_${i}` })).toBeNull()
+    }
+    expect(pp.calls.filter((c) => c.path.startsWith('/v2/checkout/orders'))).toHaveLength(0)
+    const { checkoutId } = await t.action(api.shop.buy, { processor: 'stripe', method: 'card' })
+    const sessionId = (await t.query(api.shop.status, { id: checkoutId }))!.processorCheckoutId!
+    await stripe.pay(sessionId)
+    expect(await t.action(api.payments.completeReturn, { processor: 'stripe', token: sessionId })).toMatchObject({ status: 'paid' })
+  })
+
+  test('quoteInputs gives the page the deployment’s fee rates and card processors, so the page quotes as payments.quote does', async () => {
+    const t = createTest()
+    const inputs = await t.query(api.payments.quoteInputs, {})
+    expect(inputs).toEqual({ fees: payments.fees, cardProcessors: ['stripe', 'paypal'] })
+    for (const amountCents of [1_000, 2_013, 2_050, 10_000]) {
+      for (const coverFee of [true, false]) {
+        for (const method of ['card', 'ach', 'paypal'] as const) {
+          expect(quote({ amountCents, method, coverFee }, inputs.fees, { cardProcessors: inputs.cardProcessors })).toEqual(payments.quote({ amountCents, method, coverFee }))
+        }
+      }
+    }
+    const stripeOnly = definePayments(app.components.payments, { app: 'test', context, stripe: () => ({ secretKey: 'sk_test_fake', webhookSecret: 'whsec_fake' }) }).withCallbacks(wiring)
+    expect(stripeOnly.quoteInputs()).toEqual({ fees: stripeOnly.fees, cardProcessors: ['stripe'] })
   })
 
   test('completeReturn says how it stands and nothing about the payer', async () => {
@@ -174,12 +207,50 @@ describe('hardening', () => {
     for (const amountCents of [0, -100, 12.5, Number.NaN]) {
       await expect(t.action(api.shop.buy, { processor: 'stripe', method: 'card', amountCents })).rejects.toThrow(/at least one cent/)
     }
-    for (let i = 0; i < 3; i++) await t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
-    await expect(t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'EVE@example.org ' })).rejects.toThrow(/Too many tries/)
+    for (let i = 0; i < 3; i++) await t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org', refId: `o${i}` })
+    await expect(t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'EVE@example.org ', refId: 'o3' })).rejects.toThrow(/Too many tries/)
     const user = t.withIdentity({ subject: 'eve' })
-    await user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
-    await user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org' })
-    await expect(user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'other@example.org' })).rejects.toThrow(/right now/)
+    await user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org', refId: 'o4' })
+    await user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'eve@example.org', refId: 'o5' })
+    await expect(user.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'other@example.org', refId: 'o6' })).rejects.toThrow(/right now/)
+  })
+
+  test('a start is refused when the page showed another total or processor than the server’s, before a limit is counted or a processor asked', async () => {
+    const t = createTest()
+    const quoteChanged = async (call: Promise<unknown>) => {
+      const err = await call.then(
+        () => null,
+        (e: unknown) => e,
+      )
+      expect(err).toBeInstanceOf(ConvexError)
+      return (err as ConvexError<{ code: string; message: string }>).data
+    }
+    expect(await quoteChanged(t.action(api.give.onPage, { processor: 'stripe', method: 'card', amountCents: 2_500, shown: { processor: 'stripe', totalCents: 2_400 } }))).toEqual({
+      code: 'quote_changed',
+      message: 'The price changed: the total is now $25.00, not the $24.00 shown. Reload the page to see it, then pay again.',
+    })
+    expect(await quoteChanged(t.action(api.give.onPage, { processor: 'stripe', method: 'card', amountCents: 2_500, shown: { processor: 'paypal', totalCents: 2_500 } }))).toEqual({
+      code: 'quote_changed',
+      message: 'The price changed: this payment now goes to Stripe, not PayPal. Reload the page to see it, then pay again.',
+    })
+    expect(
+      await quoteChanged(
+        t.action(api.monthly.startCheckout, { donor: 'd1', processor: 'stripe', method: 'card', ui: 'redirect', amountCents: 2_500, shown: { processor: 'stripe', totalCents: 2_575 } }),
+      ),
+    ).toMatchObject({ code: 'quote_changed' })
+    const rows = await t.run(async (ctx) => await ctx.runQuery(app.components.payments.checkouts.list, { paginationOpts: { numItems: 10, cursor: null } }))
+    expect(rows.page).toHaveLength(0)
+    for (let i = 0; i < 3; i++) {
+      expect(await t.action(api.give.onPage, { processor: 'stripe', method: 'card', amountCents: 2_500, gift: `g${i}`, shown: { processor: 'stripe', totalCents: 2_500 } })).toMatchObject({
+        reused: false,
+      })
+    }
+  })
+
+  test('errorText gives a refused start’s sentence, not its data object', async () => {
+    const t = createTest()
+    const err = await t.action(api.give.onPage, { processor: 'stripe', method: 'card', amountCents: 2_500, shown: { processor: 'stripe', totalCents: 2_400 } }).catch((e: unknown) => e)
+    expect(errorText(err)).toBe('The price changed: the total is now $25.00, not the $24.00 shown. Reload the page to see it, then pay again.')
   })
 
   test('saving a method and retrying are rate-limited too', async () => {
@@ -200,7 +271,7 @@ describe('hardening', () => {
     // a saved method, a declined charge, an on-session retry with its client secret, a refund, the upkeep.
     const s = await t.action(api.shop.buy, { processor: 'stripe', method: 'card' })
     await t.fetch('/stripe/webhook', await stripe.pay((await t.query(api.shop.status, { id: s.checkoutId }))!.processorCheckoutId!))
-    const p = await t.action(api.shop.buy, { processor: 'paypal', method: 'card' })
+    const p = await t.action(api.shop.buy, { processor: 'paypal', method: 'card', refId: 'o2' })
     await t.fetch('/paypal/webhook', pp.approve((await t.query(api.shop.status, { id: p.checkoutId }))!.processorCheckoutId!))
     const { stripeCustomerId } = await t.action(api.bids.setup, { user: 'u1', email: 'ana@example.org' })
     const pm = stripe.saveMethod(stripeCustomerId, 'decline')
@@ -214,7 +285,7 @@ describe('hardening', () => {
     stripe.refuse(() => Response.json({ error: { message: 'down' } }, { status: 500 }))
     await t.action(internal.paymentsWorker.sweep, {})
     await t.action(internal.paymentsWorker.reconcile, {})
-    await expect(t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'z@example.org' })).rejects.toThrow()
+    await expect(t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'z@example.org', refId: 'o3' })).rejects.toThrow()
 
     const c = app.components.payments
     const rows = await t.run(async (ctx) => ({
@@ -287,13 +358,38 @@ describe('worker and crons', () => {
 describe('rate limits on the saved-method entries', () => {
   // One row per limited entry: the calls the test app allows a payer (its limit of 3, times the entry's scale), then refused.
   const limited = /Too many tries|right now/
+  // The return page counts per checkout, so its row returns to one real checkout (a made-up token counts nothing).
+  const tokens = new WeakMap<object, Promise<string>>()
+  const tokenFor = (t: ReturnType<typeof createTest>) => {
+    const made =
+      tokens.get(t) ??
+      t
+        .action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'u1@example.org' })
+        .then(async ({ checkoutId }) => (await t.query(api.shop.status, { id: checkoutId }))!.processorCheckoutId!)
+    tokens.set(t, made)
+    return made
+  }
+  // cancelCheckout counts per checkout too, so its row cancels one real checkout again and again.
+  const checkouts = new WeakMap<object, Promise<string>>()
+  const checkoutFor = (t: ReturnType<typeof createTest>) => {
+    const made = checkouts.get(t) ?? t.action(api.shop.buy, { processor: 'stripe', method: 'card', email: 'u1@example.org' }).then(({ checkoutId }) => checkoutId)
+    checkouts.set(t, made)
+    return made
+  }
+  let gifts = 0
   const cases: [string, number, (t: ReturnType<typeof createTest>) => Promise<unknown>][] = [
     ['savedMethods', 12, (t) => t.action(api.bids.methods, { user: 'u1' })],
     ['verifyMethodOwner', 12, (t) => t.action(api.bids.verify, { user: 'u1', paymentMethodId: 'pm_nobody' })],
     ['removeSavedMethod', 3, (t) => t.action(api.bids.remove, { user: 'u1', paymentMethodId: 'pm_nobody' })],
     ['changeScheduleMethod', 3, (t) => t.action(api.monthly.changeMethod, { scheduleId: 'nothing', paymentMethodId: 'pm_nobody' })],
-    ['startOnPage', 3, (t) => t.action(api.give.onPage, { processor: 'stripe', method: 'card', email: 'u1@example.org' })],
+    ['startOnPage', 3, (t) => t.action(api.give.onPage, { processor: 'stripe', method: 'card', email: 'u1@example.org', gift: `g${gifts++}` })],
+    ['completeReturn', 12, async (t) => await t.action(api.payments.completeReturn, { processor: 'stripe', token: await tokenFor(t) })],
+    ['cancelCheckout', 12, async (t) => await t.action(api.payments.cancelCheckout, { checkoutId: await checkoutFor(t) })],
   ]
+  test('every publicApi entry has a row, but quoteInputs: a query, which can’t count a try (it writes nothing), reads no table and asks no processor', () => {
+    expect(Object.keys(payments.publicApi()).sort()).toEqual(['completeReturn', 'cancelCheckout', 'quoteInputs'].sort())
+    expect(cases.map(([name]) => name)).toEqual(expect.arrayContaining(['completeReturn', 'cancelCheckout']))
+  })
   test.each(cases)('%s is limited per payer', async (_name, allowed, call) => {
     const t = createTest()
     for (let i = 0; i < allowed; i++) {
@@ -318,6 +414,8 @@ test('a PayPal webhook sent more than ten minutes ago is refused before PayPal i
 
 test('payments.quote prices with the app’s fee rates, and gives a card only to a processor the app has keys for', () => {
   expect(payments.quote({ amountCents: 10_000, method: 'card', coverFee: true })).toEqual({ processor: 'paypal', method: 'card', amountCents: 10_000, feeCents: 254, totalCents: 10_254 })
+  expect(payments.cardProcessorFor(2_050, { coverFee: true }).processor).toBe('paypal')
+  expect(payments.cardProcessorFor(2_050).processor).toBe('stripe')
   const stripeOnly = definePayments(app.components.payments, {
     app: 'test',
     context,
@@ -326,5 +424,6 @@ test('payments.quote prices with the app’s fee rates, and gives a card only to
   }).withCallbacks(wiring)
   expect(stripeOnly.quote({ amountCents: 10_000, method: 'card', coverFee: true })).toMatchObject({ processor: 'stripe', feeCents: 330 })
   expect(stripeOnly.quote({ amountCents: 10_000, method: 'ach', coverFee: false })).toMatchObject({ processor: 'stripe' })
+  expect(stripeOnly.cardProcessorFor(10_000, { coverFee: true })).toEqual({ processor: 'stripe', feeCents: { stripe: 330, paypal: 254 } })
   expect(() => stripeOnly.quote({ amountCents: 10_000, method: 'paypal', coverFee: false })).toThrow('PayPal isn’t set up on this deployment.')
 })

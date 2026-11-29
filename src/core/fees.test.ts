@@ -6,6 +6,7 @@ import {
   NO_FEE,
   STRIPE_ACH_RATE,
   STRIPE_CARD_RATE,
+  cheaperCardProcessor,
   compareProcessingFees,
   estimateProcessingFee,
   feeRates,
@@ -206,5 +207,29 @@ describe('quote', () => {
         expect(q.totalCents).toBe(net + (coverFee ? q.feeCents : 0))
       }
     }
+  })
+})
+
+describe('cheaperCardProcessor', () => {
+  const nonprofit: FeeSchedule = { basisPoints: 199, fixedCents: 49, capCents: null }
+  const rates = feeRates({ paypal: { card: nonprofit, paypal: nonprofit } })
+
+  test('picks what quote picks at every amount around the crossover, whether or not the payer covers the fee', () => {
+    for (const coverFee of [true, false]) {
+      for (let amountCents = 1_900; amountCents <= 2_300; amountCents++) {
+        const q = quote({ amountCents, method: 'card', coverFee }, rates)
+        const choice = cheaperCardProcessor(amountCents, rates, { coverFee })
+        expect([amountCents, coverFee, choice.processor]).toEqual([amountCents, coverFee, q.processor])
+        expect(choice.feeCents[q.processor]).toBe(q.feeCents)
+      }
+    }
+  })
+
+  test('with the fee covered, the gross-up decides: PayPal from $20.13, where the processors’ cuts of the amount alone tie or favour Stripe', () => {
+    expect(cheaperCardProcessor(2_012, rates, { coverFee: true }).processor).toBe('stripe')
+    expect(cheaperCardProcessor(2_013, rates, { coverFee: true })).toEqual({ processor: 'paypal', feeCents: { stripe: 92, paypal: 91 } })
+    expect(cheaperCardProcessor(2_050, rates, { coverFee: true }).processor).toBe('paypal')
+    expect(cheaperCardProcessor(2_050, rates).processor).toBe('stripe')
+    expect(cheaperCardProcessor(2_173, rates).processor).toBe('paypal')
   })
 })

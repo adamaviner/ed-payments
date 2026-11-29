@@ -21,6 +21,11 @@ The README has the API and the "Adopt in 5 steps" set-up.
    payment means for your records (an order, a bid paid, an item refunded) happens in the callbacks,
    which run inside the library's transaction: write your rows there, and return `{ refuse }` from
    `paid` (or throw) when the sale can't happen, so the money is owed back.
+   **One payment per thing:** a `ref` with its `purpose` is one thing, paid once. `start` and `startScheduleCheckout`
+   refuse a thing already paid or on its way ("This is already paid."; a schedule's paid first payment stops counting once that schedule is cancelled, so a member can rejoin under the same ref) and take its open checkout as `replaces`, so two
+   tabs or a reload can't pay twice. Give each order, registration or gift its own ref, never one that many payments
+   share (an offering sold more than once); to pay in parts, name the part in `purpose` (`rentalDeposit` /
+   `rentalFinal` on one ref) or use a ref per part. Still refuse in `paid` what your records say is paid: that is the backstop.
 5. **One instance, all callbacks.** `definePayments(...).withCallbacks(...)` once, in `convex/payments.ts`.
    Every callback is required, even if it only logs. Use `payments.args.*` as their `args`.
 6. **Who may do what is the app's.** Gate your own actions (`setupPaymentMethod`, `setupPaypalMethod`,
@@ -38,11 +43,13 @@ The README has the API and the "Adopt in 5 steps" set-up.
    `@source '../node_modules/@earthdance/payments/dist';` to your CSS. Never show a refund or payment
    as done before the server says so.
 10. **Paying on your own page:** use `<OnPagePayment>` for the whole payment step (the tabs, the card fields of the
-    quoted processor, PayPal's button, the fallback, `replaces`): give it your tabs' words, your `fees` (the same as
-    `definePayments`'), a `start({ method, processor, replaces })` around `startOnPage` that prices with `payments.quote`
-    and refuses a processor the quote doesn't give, and a `startRedirect` for the fallback. Don't build your own tabs,
+    quoted processor, PayPal's button, the fallback, `replaces`): give it your tabs' words, `quoteInputs` (export it from
+    `publicApi()`; the page quotes with the server's rates, so never give the page its own copy of them), a
+    `start({ method, processor, totalCents, replaces })` around `startOnPage` (args `onPageStartArgs`) that prices with
+    `payments.quote` and passes `shown: { processor, totalCents }` (the library refuses a price the payer wasn't shown;
+    don't compare it yourself), and a `startRedirect` for the fallback that passes `shown` too. Don't build your own tabs,
     card-field swap or `replaces` ref beside it. For a part of it only, `<StripeOnPagePayment>` / `<PaypalOnPagePayment>`
-    whose `start` calls your action around `startOnPage(ctx, { ..., replaces, schedule? })` at the press (pass the
+    whose `start` calls your action around `startOnPage(ctx, { ..., replaces, shown, schedule? })` at the press (pass the
     `checkoutId` your last press got as `replaces`; never start when the form opens). Keep one `ref` for the whole
     attempt (one-off or monthly, any amount or method): don't make a new ref per change, don't keep your own
     replaced-press or dead-start handling, and record the amount, method and frequency from the callbacks, as the
@@ -54,7 +61,7 @@ The README has the API and the "Adopt in 5 steps" set-up.
 11. **Saving for later in PayPal's vault:** `setupPaypalMethod` in your action, `<PaypalCardFields>` or
     `<PaypalSaveButton>` with the setup token, then `savePaypalMethod` with the id `onSaved` gives you;
     store only the returned `paymentMethodId` (`paypal:…`). Pick where a new card goes with
-    `quote` (or `cardProcessorFor(amount)`), not by hand; to offer a saved method, `savedMethods({ owner, forAmountCents })`
+    `quote` (or `cardProcessorFor(amount, { coverFee })`, the same answer), not by hand; to offer a saved method, `savedMethods({ owner, forAmountCents })`
     gives the usable ones cheapest first. Don't branch on the `paypal:` prefix: `chargeSaved` knows a PayPal method itself. Before `removeSavedMethod`, check nothing of yours (an open
     bid) still relies on the method. Never send card numbers to your server: Card Fields keep them in PayPal's frames.
 12. **Repeating charges are schedules.** Never write your own cron that calls `chargeSaved` every month:

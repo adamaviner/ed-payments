@@ -1,5 +1,6 @@
 import { ConvexError } from 'convex/values'
-import type { Payer } from '../core/types.js'
+import { dollars } from '../core/money.js'
+import type { Payer, Processor } from '../core/types.js'
 
 /** What a PayPal checkout's lastError says once PayPal declined what the buyer chose (paypalDeclinedAt marks it; capturePaypal). */
 export const PAYPAL_DECLINED = 'PayPal declined the card or account the buyer chose; waiting for them to choose another.'
@@ -24,8 +25,34 @@ export function sameValue(a: unknown, b: unknown): boolean {
   return xk.length === keys(y).length && xk.every((k) => Object.hasOwn(y, k) && sameValue(x[k], y[k]))
 }
 
+/** What the payer's page showed at the press: OnPagePayment's start args (the processor whose fields it showed, and the total). */
+export interface Shown {
+  processor: Processor
+  totalCents: number
+}
+
+/**
+ * Refuses, with code 'quote_changed', a start whose processor or amount isn't what the payer's page showed (`shown`), so
+ * no one is charged a total they weren't shown. Called before anything is counted or asked of a processor.
+ */
+export function refuseChangedQuote(a: { amountCents: number; processor: Processor; shown?: Shown }) {
+  const s = a.shown
+  if (!s) return
+  const name = (x: Processor) => (x === 'stripe' ? 'Stripe' : 'PayPal')
+  const changed =
+    s.processor !== a.processor
+      ? `this payment now goes to ${name(a.processor)}, not ${name(s.processor)}`
+      : s.totalCents !== a.amountCents
+        ? `the total is now ${dollars(a.amountCents)}, not the ${dollars(s.totalCents)} shown`
+        : null
+  if (changed) throw new ConvexError({ code: 'quote_changed', message: `The price changed: ${changed}. Reload the page to see it, then pay again.` })
+}
+
 /** A thrown error as a sentence. */
-export const errorText = (err: unknown) => (err instanceof ConvexError ? String(err.data) : err instanceof Error ? err.message : String(err))
+export const errorText = (err: unknown) => (err instanceof ConvexError ? dataText(err.data) : err instanceof Error ? err.message : String(err))
+
+/** A ConvexError's data as a sentence: its message when it carries a code beside it (refuseChangedQuote's). */
+const dataText = (data: unknown) => (typeof data === 'object' && data !== null && 'message' in data && typeof data.message === 'string' ? data.message : String(data))
 
 export type RefundState = 'done' | 'pending' | 'failed'
 

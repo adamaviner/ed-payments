@@ -10,10 +10,10 @@ import { DEFAULT_CHARGE_HOUR_UTC, DEFAULT_RETRY_DAYS, anchorDayOf, isAnchorDay }
 import { isMethodFor, type Method, type Payer, type Processor, type Ref } from '../core/types.js'
 import type { Payments, RunActionCtx, RunMutationCtx, RunQueryCtx, SchedulerCtx, StartArgs, StartUi, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
 import { getOrderOrNull, orderVault } from '../core/paypal.js'
-import { MAX_REPLACED_HOPS, STALE_PRESS, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
+import { MAX_START_OVERS, STALE_PRESS, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
 import { ensureCustomer, verifyOwner } from './saved.js'
 import { savePaypalMethod } from './paypalVault.js'
-import { cleanPayer, errorText } from './util.js'
+import { cleanPayer, errorText, refuseChangedQuote, type Shown } from './util.js'
 
 export type ScheduleView = NonNullable<Awaited<ReturnType<Payments['getSchedule']>>>
 
@@ -46,7 +46,7 @@ export interface StartScheduleArgs<T> extends ScheduleBaseArgs<T> {
 export interface StartScheduleCheckoutArgs<T> extends ScheduleBaseArgs<T> {
   /**
    * Who takes it: the app decides (for a new card, e.g. the cheaper of the two for the monthly
-   * amount: cardProcessorFor / compareProcessingFees). Stripe takes card or ach, PayPal card or paypal.
+   * amount: payments.quote or cardProcessorFor). Stripe takes card or ach, PayPal card or paypal.
    */
   processor: Processor
   method: Method
@@ -57,12 +57,20 @@ export interface StartScheduleCheckoutArgs<T> extends ScheduleBaseArgs<T> {
   ui?: StartUi
   /** As for start: with ui: 'onPage', the checkout the payer's last press started, reused while nothing that matters changed. */
   replaces?: string
+  /** As for start: what the payer's page showed at the press; refused (code 'quote_changed') unless processor and amountCents match it. */
+  shown?: Shown
   expiresAt?: number
   limitKey?: string
   stripeCustomerId?: string
 }
 
-export interface StartOnPageArgs<T> extends Omit<StartArgs<T>, 'ui'> {
+export interface StartOnPageArgs<T> extends Omit<StartArgs<T>, 'ui' | 'shown'> {
+  /**
+   * What the payer's page showed at the press: OnPagePayment's start args carry it (processor and totalCents). The start
+   * is refused, with code 'quote_changed' and a sentence for the payer, unless processor and amountCents (priced on the
+   * server with payments.quote) are what it showed, so no one is charged a total they weren't shown.
+   */
+  shown: Shown
   /**
    * A schedule's first payment instead of a one-off: whose method it saves (owner), the day of the month and a Stripe
    * Customer to adopt, as for startScheduleCheckout. Its ref, purpose, description, payer, amount and context are the press's.
@@ -139,8 +147,9 @@ export async function startSchedule<T>(p: Payments, ctx: SchedulerCtx, a: StartS
 }
 
 export async function startScheduleCheckout<T>(p: Payments, ctx: RunActionCtx, a: StartScheduleCheckoutArgs<T>): Promise<(StartedRedirect | StartedEmbedded | StartedOnPage) & { scheduleId: string }> {
+  refuseChangedQuote(a)
   // A first payment another press already replaced is followed to the one that replaced it.
-  for (let hop = 0; hop < MAX_REPLACED_HOPS; hop++) {
+  for (let hop = 0; hop < MAX_START_OVERS; hop++) {
     const r = await startScheduleCheckoutOnce(p, ctx, a)
     if (!('replacedBy' in r)) return r
     a = { ...a, replaces: r.replacedBy }

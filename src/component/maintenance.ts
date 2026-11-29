@@ -1,6 +1,6 @@
 // What grows with use and when it goes. Paid and refund_needed checkouts and every refund are kept
 // forever: they are the financial record. Abandoned and failed checkouts go after the retention
-// (default 90 days), webhook events after 30 days, resolved issues after 180 days, rate-limit
+// (default 90 days), webhook events and the PayPal orders checkouts moved on from after 30 days, resolved issues after 180 days, rate-limit
 // counters after a day. Customers and their saved-method rows are kept: one per payer, small, and
 // the record of which methods were declined.
 import { v } from 'convex/values'
@@ -49,6 +49,11 @@ export const cleanup = mutation({
       .withIndex('by_creation_time', (q) => q.lt('_creationTime', now - EVENT_DAYS * DAY))
       .take(batch)
     for (const e of events) await ctx.db.delete(e._id)
+    const formerOrders = await ctx.db
+      .query('formerOrders')
+      .withIndex('by_creation_time', (q) => q.lt('_creationTime', now - EVENT_DAYS * DAY))
+      .take(batch)
+    for (const f of formerOrders) await ctx.db.delete(f._id)
     const issues = await ctx.db
       .query('issues')
       .withIndex('by_resolvedAt', (q) => q.gt('resolvedAt', 0).lt('resolvedAt', now - RESOLVED_ISSUE_DAYS * DAY))
@@ -59,7 +64,7 @@ export const cleanup = mutation({
       .withIndex('by_windowStart', (q) => q.lt('windowStart', now - DAY))
       .take(batch)
     for (const l of limits) await ctx.db.delete(l._id)
-    deleted += events.length + issues.length + limits.length
-    return { deleted, more: more || events.length === batch || issues.length === batch || limits.length === batch }
+    deleted += events.length + formerOrders.length + issues.length + limits.length
+    return { deleted, more: more || [events, formerOrders, issues, limits].some((rows) => rows.length === batch) }
   },
 })

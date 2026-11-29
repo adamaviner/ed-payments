@@ -38,6 +38,7 @@ import {
   type FeeSchedule,
   type Quote,
   type QuoteArgs,
+  type QuoteInputs,
 } from '../core/fees.js'
 import { PAYPAL_LIVE_API, PAYPAL_SANDBOX_API, paypalToken, paypalTokenOf, type PaypalKeys, type PaypalOrder } from '../core/paypal.js'
 import type { StripeKeys, StripeSession } from '../core/stripe.js'
@@ -62,7 +63,7 @@ import {
   type StartScheduleArgs,
   type StartScheduleCheckoutArgs,
 } from './schedules.js'
-import { cleanPayer } from './util.js'
+import { cleanPayer, type Shown } from './util.js'
 import {
   callbackArgs,
   paidReturns,
@@ -97,6 +98,7 @@ export type {
   StartScheduleArgs,
   StartScheduleCheckoutArgs,
   StartOnPageArgs,
+  Shown,
 }
 export * from './validators.js'
 export { fromEnv, isLive, stripeProblems, paypalProblems, type KeySource, type Problem } from './env.js'
@@ -247,8 +249,16 @@ export interface StartArgs<T> {
    * purpose is cancelled (its start given back) and a new one started; one for another thing is left alone. A paid or
    * processing one for the same ref and purpose is refused ("This is already paid."). Each press with it counts against
    * a separate 'replace' limit. Two presses naming the same checkout make one new checkout: the later one gets it back.
+   * Without it, the thing's own checkouts decide (one payment per ref and purpose, any ui): a paid or processing one
+   * refuses the start, and an open one is taken as replaces.
    */
   replaces?: string
+  /**
+   * What the payer's page showed at the press (OnPagePayment's start args: processor and totalCents). When given, the
+   * start is refused, with code 'quote_changed' and a sentence for the payer, unless processor and amountCents match it.
+   * Required by startOnPage; pass it to a fallback redirect too.
+   */
+  shown?: Shown
 }
 
 export type StartUi = 'redirect' | 'embedded' | 'onPage'
@@ -263,7 +273,7 @@ export type OnPagePayment = { processor: 'stripe'; clientSecret: string; returnU
 export interface StartedOnPage {
   checkoutId: string
   onPage: OnPagePayment
-  /** True when the checkout given in replaces was returned again. */
+  /** True when an open checkout for the thing (the one given in replaces, or found for the ref) was returned again. */
   reused: boolean
 }
 
@@ -360,26 +370,31 @@ export class Payments<C extends GenericValidator = GenericValidator> {
   }
 
   /**
-   * Where a card for a charge of this amount should be saved or paid: the processor with the lower fee
-   * at this app's rates (Stripe on a tie), with both fees. Only a processor the deployment has keys
-   * for is chosen.
+   * Where a card for this amount should be saved or paid, as quote gives it (the lower fee at this app's rates, the
+   * gross-up when the payer covers it, Stripe on a tie, only a processor the deployment has keys for), with both fees.
    */
-  cardProcessorFor(amountCents: number): CardProcessorChoice {
-    const choice = cheaperCardProcessor(amountCents, this.fees)
-    const has = this.cardProcessors()
-    return has.length === 1 ? { ...choice, processor: has[0] } : choice
+  cardProcessorFor(amountCents: number, o: { coverFee?: boolean } = {}): CardProcessorChoice {
+    const { fees, cardProcessors } = this.quoteInputs()
+    return cheaperCardProcessor(amountCents, fees, { coverFee: o.coverFee, cardProcessors })
   }
 
   /**
    * What a payment costs and who takes it at this app's rates (core's quote): a card goes to the cheaper processor for
-   * the amount among those this deployment has keys for. Price on the server with it before startOnPage; the page shows
-   * the same quote from core's quote with the same rates.
+   * the amount among those this deployment has keys for. Price on the server with it before startOnPage; the page quotes
+   * with the same inputs (quoteInputs, which OnPagePayment reads through publicApi().quoteInputs).
    */
   quote(a: QuoteArgs): Quote {
     const has = this.cardProcessors()
     const needs = a.method === 'ach' ? 'stripe' : a.method === 'paypal' ? 'paypal' : null
     if (needs && has.length && !has.includes(needs)) throw new ConvexError(`${needs === 'stripe' ? 'Stripe' : 'PayPal'} isn’t set up on this deployment.`)
-    return quote(a, this.fees, { cardProcessors: has.length ? has : undefined })
+    const { fees, cardProcessors } = this.quoteInputs()
+    return quote(a, fees, { cardProcessors })
+  }
+
+  /** What quote prices with: this app's fee rates, and the processors that take a card (those with keys here; both when neither has). */
+  quoteInputs(): QuoteInputs {
+    const has = this.cardProcessors()
+    return { fees: this.fees, cardProcessors: has.length ? has : ['stripe', 'paypal'] }
   }
 
   /** The processors this deployment has keys for. */
@@ -485,7 +500,8 @@ export class Payments<C extends GenericValidator = GenericValidator> {
    * Starts a checkout from an action: makes the row, asks the processor for its checkout (keyed by
    * the row's id, so a retry gets the same one), and returns where to send the buyer, or with
    * `ui: 'embedded'` what the app's page needs to show it, or with `ui: 'onPage'` what the app's
-   * form needs to confirm it (see replaces). Rate-limited per signed-in user (else per payer email,
+   * form needs to confirm it (see replaces). One payment per thing (ref and purpose): a thing paid or on its way is
+   * refused, and its open checkout is taken as replaces. Rate-limited per signed-in user (else per payer email,
    * or limitKey) and overall; a reused checkout counts nothing.
    */
   async start(ctx: RunActionCtx, a: StartArgs<Infer<C>> & { ui: 'onPage' }): Promise<StartedOnPage>

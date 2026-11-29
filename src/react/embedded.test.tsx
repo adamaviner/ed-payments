@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { forgetScripts, GIVE_UP_MS, paypalSdkUrl, PaypalButtons, STRIPE_JS, StripeEmbeddedCheckout } from './embedded.js'
+import { forgetScripts, GIVE_UP_MS, paypalSdkUrl, STRIPE_JS, StripeEmbeddedCheckout } from './embedded.js'
+import { PaypalButtons } from './paypalButtons.js'
 import type { CompleteReturnRef } from './types.js'
 
 type Answer = { status: string; purpose: string; ref: { type: string; id: string }; declined?: true } | null
@@ -107,6 +108,30 @@ test('PayPal: a declined card is said and the buttons restarted, without leaving
   expect(restart).toHaveBeenCalled()
   expect(navigate).not.toHaveBeenCalled()
   expect(screen.getByRole('alert').textContent).toMatch(/couldn’t take that payment/)
+})
+
+test('PayPal: a decline’s note stays when PayPal’s restart asks for the order again, as its own test window does, and the next press clears it', async () => {
+  completeReturn.mockResolvedValue({ status: 'pending', purpose: 'order', ref: { type: 'offering', id: 'o1' }, declined: true })
+  render(<PaypalButtons payment={paypalPayment} completeReturn={ref} navigate={vi.fn()} />)
+  await finishScript(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  const restart = vi.fn(async () => void (await buttons[0].createOrder()))
+  await act(() => buttons[0].onApprove({ orderID: 'ORDER1' }, { restart }))
+  expect(restart).toHaveBeenCalled()
+  expect(screen.getByRole('alert').textContent).toMatch(/couldn’t take that payment/)
+  await act(() => buttons[0].createOrder())
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('PayPal: a restart that doesn’t ask for the order again leaves the next press to clear the decline’s note', async () => {
+  completeReturn.mockResolvedValue({ status: 'pending', purpose: 'order', ref: { type: 'offering', id: 'o1' }, declined: true })
+  render(<PaypalButtons payment={paypalPayment} completeReturn={ref} navigate={vi.fn()} />)
+  await finishScript(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(() => buttons[0].onApprove({ orderID: 'ORDER1' }, { restart: () => Promise.resolve() }))
+  expect(screen.getByRole('alert').textContent).toMatch(/couldn’t take that payment/)
+  await act(() => buttons[0].createOrder())
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 test('PayPal: if capturing fails, the buyer still goes to the return page, which asks again', async () => {
@@ -240,4 +265,33 @@ test('Stripe: unmounted while Stripe.js is still loading, nothing is left mounte
   expect(stripeMounts.filter((m) => m.mounted && !m.destroyed)).toHaveLength(0)
   render(<StripeEmbeddedCheckout payment={{ processor: 'stripe', clientSecret: 'cs_test_6_secret' }} publishableKey="pk_test_1" />)
   await waitFor(() => expect(stripeMounts.filter((m) => m.mounted && !m.destroyed)).toMatchObject([{ secret: 'cs_test_6_secret' }]))
+})
+
+test('PayPal: a script that doesn’t load says so even with no fallback offered, not an empty box', async () => {
+  render(<PaypalButtons payment={{ ...paypalPayment, clientId: 'client-down' }} completeReturn={ref} />)
+  await finishScript(paypalSdkUrl('client-down'), 'error')
+  expect((await screen.findByRole('alert')).textContent).toBe('PayPal didn’t load. Reload the page, or use another way to pay.')
+})
+
+test('PayPal: a new order given to the same buttons after one was paid can be paid', async () => {
+  const navigate = vi.fn()
+  completeReturn.mockResolvedValue(paid)
+  const { rerender } = render(<PaypalButtons payment={paypalPayment} completeReturn={ref} navigate={navigate} />)
+  await finishScript(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => buttons[0].onApprove({ orderID: await buttons[0].createOrder() }, {}))
+  rerender(<PaypalButtons payment={{ ...paypalPayment, orderId: 'ORDER2' }} completeReturn={ref} navigate={navigate} />)
+  await waitFor(() => expect(buttons).toHaveLength(2))
+  await expect(buttons[1].createOrder()).resolves.toBe('ORDER2')
+})
+
+test('PayPal: once captured and gone to the return page, a press on the buttons starts nothing', async () => {
+  const navigate = vi.fn()
+  completeReturn.mockResolvedValue(paid)
+  render(<PaypalButtons payment={paypalPayment} completeReturn={ref} navigate={navigate} />)
+  await finishScript(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => buttons[0].onApprove({ orderID: await buttons[0].createOrder() }, {}))
+  expect(navigate).toHaveBeenCalledTimes(1)
+  await expect(buttons[0].createOrder()).rejects.toThrow()
 })

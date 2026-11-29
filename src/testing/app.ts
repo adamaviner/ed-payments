@@ -86,6 +86,9 @@ payments.registerRoutes(http, {
 const record = async (ctx: { db: { insert: (table: 'calls', doc: { name: string; args: unknown }) => Promise<unknown> } }, name: string, args: unknown) =>
   void (await ctx.db.insert('calls', { name, args }))
 
+/** What the payer's page showed at the press (OnPagePayment's start args), for the server to check. */
+const shown = v.object({ processor: v.union(v.literal('stripe'), v.literal('paypal')), totalCents: v.number() })
+
 const startArgs = {
   processor: v.union(v.literal('stripe'), v.literal('paypal')),
   method: v.union(v.literal('card'), v.literal('ach'), v.literal('paypal')),
@@ -93,6 +96,7 @@ const startArgs = {
   email: v.optional(v.string()),
   context: v.optional(v.any()),
   expiresAt: v.optional(v.number()),
+  refId: v.optional(v.string()),
 }
 
 export const defined = app.defineModules({
@@ -168,10 +172,12 @@ export const defined = app.defineModules({
         processor: v.optional(v.union(v.literal('stripe'), v.literal('paypal'))),
         context: v.optional(v.any()),
         limitKey: v.optional(v.string()),
+        kind: v.optional(v.literal('onPage')),
         now: v.number(),
       },
       handler: async (ctx, a): Promise<string> =>
         await ctx.runMutation(app.components.payments.checkouts.create, {
+          kind: a.kind,
           app: 'test',
           ref: { type: 'offering', id: 'o1' },
           purpose: 'order',
@@ -200,7 +206,7 @@ export const defined = app.defineModules({
       args: startArgs,
       handler: async (ctx, a): Promise<{ checkoutId: string; redirectUrl: string }> =>
         await payments.start(ctx, {
-          ref: { type: 'offering', id: 'o1' },
+          ref: { type: 'offering', id: a.refId ?? 'o1' },
           purpose: 'order',
           description: 'A bowl',
           amountCents: a.amountCents ?? 2500,
@@ -218,7 +224,7 @@ export const defined = app.defineModules({
       args: startArgs,
       handler: async (ctx, a): Promise<StartedEmbedded> =>
         await payments.start(ctx, {
-          ref: { type: 'offering', id: 'o1' },
+          ref: { type: 'offering', id: a.refId ?? 'o1' },
           purpose: 'order',
           description: 'A bowl',
           amountCents: a.amountCents ?? 2500,
@@ -238,7 +244,6 @@ export const defined = app.defineModules({
         ...startArgs,
         replaces: v.optional(v.string()),
         refType: v.optional(v.string()),
-        refId: v.optional(v.string()),
         purpose: v.optional(v.string()),
         name: v.optional(v.string()),
         description: v.optional(v.string()),
@@ -369,23 +374,26 @@ export const defined = app.defineModules({
         replaces: v.optional(v.string()),
         anchorDay: v.optional(v.number()),
         note: v.optional(v.string()),
+        shown: v.optional(shown),
+        monthlyId: v.optional(v.string()),
       },
       handler: async (ctx, a) =>
         await payments.startScheduleCheckout(ctx, {
           owner: { type: 'donor', id: a.donor },
-          ref: { type: 'monthly', id: `m-${a.donor}` },
+          ref: { type: 'monthly', id: a.monthlyId ?? `m-${a.donor}` },
           purpose: 'donation',
           description: 'Monthly gift',
           payer: { email: `${a.donor}@example.org` },
           amountCents: a.amountCents ?? 2500,
           anchorDay: a.anchorDay,
-          context: { monthlyId: `m-${a.donor}`, ...(a.note ? { buyer: a.note } : {}) },
+          context: { monthlyId: a.monthlyId ?? `m-${a.donor}`, ...(a.note ? { buyer: a.note } : {}) },
           processor: a.processor,
           method: a.method,
           returnPath: '/donate/thanks',
           cancelPath: '/donate',
           ui: a.ui,
           replaces: a.replaces,
+          shown: a.shown,
         }),
     }),
     update: app.mutation({
@@ -439,6 +447,7 @@ export const defined = app.defineModules({
         email: v.optional(v.string()),
         gift: v.optional(v.string()),
         donor: v.optional(v.string()),
+        shown: v.optional(shown),
       },
       handler: async (ctx, a): Promise<StartedOnPage & { scheduleId?: string }> =>
         await payments.startOnPage(ctx, {
@@ -453,6 +462,7 @@ export const defined = app.defineModules({
           cancelPath: '/donate',
           context: {},
           replaces: a.replaces,
+          shown: a.shown ?? { processor: a.processor, totalCents: a.amountCents ?? 2500 },
           ...(a.monthly ? { schedule: { owner: { type: 'donor', id: a.donor ?? 'd1' } } } : {}),
         }),
     }),

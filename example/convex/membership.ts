@@ -1,7 +1,7 @@
 // A monthly membership: a schedule the library charges every month. The first payment, on the app's
 // page, also saves the card, bank account or PayPal account (startScheduleCheckout); the processor for
 // a new card is the cheaper one for the monthly amount, which is the app's choice to make.
-import type { StartedEmbedded, StartedOnPage, StartedRedirect } from '@earthdance/payments'
+import { onPageStartArgs, type StartedEmbedded, type StartedOnPage, type StartedRedirect } from '@earthdance/payments'
 import { ConvexError, v } from 'convex/values'
 import { internalMutation, mutation, action } from './_generated/server.js'
 import { payments } from './payments.js'
@@ -36,39 +36,30 @@ export const start = action({
 
 /**
  * Starts a membership when the payer presses the button on the one-step form (src/JoinOnPage.tsx, OnPagePayment). The
- * page shows the card fields of the processor the quote gives, so the server prices with the same quote and refuses
- * any other. `replaces` is the checkout the last press started, which OnPagePayment keeps.
+ * server prices with payments.quote and passes what the page showed as `shown`: the library refuses a total or
+ * processor the payer wasn't shown. `replaces` is the checkout the last press started, which OnPagePayment keeps.
  */
 export const startOnPage = action({
-  args: {
-    name: v.string(),
-    email: v.string(),
-    method: v.union(v.literal('card'), v.literal('ach'), v.literal('paypal')),
-    processor: v.union(v.literal('stripe'), v.literal('paypal')),
-    replaces: v.optional(v.string()),
-  },
-  handler: async (ctx, { name, email, method, processor, replaces }): Promise<StartedOnPage & { scheduleId: string }> => {
+  args: { name: v.string(), email: v.string(), ...onPageStartArgs },
+  handler: async (ctx, { name, email, method, processor, totalCents, replaces }): Promise<StartedOnPage & { scheduleId?: string }> => {
     const me = await ctx.auth.getUserIdentity()
     if (!me) throw new ConvexError('Sign in to join.')
     const quoted = payments.quote({ amountCents: MONTHLY_CENTS, method, coverFee: false })
-    if (quoted.processor !== processor) throw new ConvexError('The price changed. Reload the page and try again.')
-    const started = await payments.startScheduleCheckout(ctx, {
-      owner: { type: 'user', id: me.subject },
+    return await payments.startOnPage(ctx, {
+      schedule: { owner: { type: 'user', id: me.subject } },
       ref: { type: 'membership', id: me.subject },
       purpose: 'membership',
       description: 'Monthly membership',
       payer: { email, name },
       amountCents: quoted.totalCents,
       context: { memberId: me.subject },
-      processor,
+      processor: quoted.processor,
       method,
-      ui: 'onPage',
       replaces,
+      shown: { processor, totalCents },
       returnPath: '/membership/thanks',
       cancelPath: '/membership',
     })
-    if (!('onPage' in started)) throw new ConvexError('The payment couldn’t be started here.')
-    return started
   },
 })
 
@@ -77,17 +68,11 @@ export const startOnPage = action({
  * payment as a redirect to the processor's page, closing the checkout the last press started (replaces).
  */
 export const startRedirect = action({
-  args: {
-    email: v.string(),
-    method: v.union(v.literal('card'), v.literal('ach'), v.literal('paypal')),
-    processor: v.union(v.literal('stripe'), v.literal('paypal')),
-    replaces: v.optional(v.string()),
-  },
-  handler: async (ctx, { email, method, processor, replaces }): Promise<StartedRedirect & { scheduleId: string }> => {
+  args: { email: v.string(), ...onPageStartArgs },
+  handler: async (ctx, { email, method, processor, totalCents, replaces }): Promise<StartedRedirect & { scheduleId: string }> => {
     const me = await ctx.auth.getUserIdentity()
     if (!me) throw new ConvexError('Sign in to join.')
     const quoted = payments.quote({ amountCents: MONTHLY_CENTS, method, coverFee: false })
-    if (quoted.processor !== processor) throw new ConvexError('The price changed. Reload the page and try again.')
     const started = await payments.startScheduleCheckout(ctx, {
       owner: { type: 'user', id: me.subject },
       ref: { type: 'membership', id: me.subject },
@@ -96,10 +81,11 @@ export const startRedirect = action({
       payer: { email },
       amountCents: quoted.totalCents,
       context: { memberId: me.subject },
-      processor,
+      processor: quoted.processor,
       method,
       ui: 'redirect',
       replaces,
+      shown: { processor, totalCents },
       returnPath: '/membership/thanks',
       cancelPath: '/membership',
     })

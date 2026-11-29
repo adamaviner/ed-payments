@@ -7,16 +7,17 @@
 // The app gives the words (each tab's label, button and note, a hint such as what a bank account saves) and the look
 // (classNames over the library's defaults, the processors' frames styled from usePageTheme).
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
-import { useAction } from 'convex/react'
-import { feeRates, quote, type FeeRatesInput } from '../core/fees.js'
+import { useQuery } from 'convex/react'
+import { quote, type QuoteInputs } from '../core/fees.js'
 import type { Method, Processor } from '../core/types.js'
 import type { OnPagePayment as OnPage, StartedOnPage, StartedRedirect } from '../client/index.js'
-import { loadScript, paypalSdkUrl, useReportLoad, useSlow, type Load } from './embedded.js'
+import { Fallback, type Load } from './embedded.js'
 import { errorMessage } from './errors.js'
-import { useLatest, useOneAtATime } from './hooks.js'
+import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
+import { PaypalCaptureButton } from './paypalButtons.js'
 import { StripeOnPagePayment, StripeRetryPayment, WRONG_PROCESSOR, type Payer, type RetryPaymentOutcome, type StripeAppearance } from './stripe.js'
-import type { CompleteReturnRef } from './types.js'
-import { Button, cn, ErrorNote } from './ui.js'
+import type { CompleteReturnRef, QuoteInputsRef } from './types.js'
+import { cn, ErrorNote } from './ui.js'
 import { PaypalOnPagePayment, type PaypalFieldStyle } from './vault.js'
 
 /** One tab: its method and the app's words for it. */
@@ -31,10 +32,15 @@ export interface OnPagePaymentTab {
   hint?: ReactNode
 }
 
-/** What the app's start is told at a press: the tab, the processor the page shows (the quote's for a card), and the checkout the last press started. */
+/**
+ * What the app's start is told at a press: the tab, the processor whose fields the page shows (the quote's for a card),
+ * the total it showed, and the checkout the last press started. Pass processor and totalCents to startOnPage as `shown`
+ * (the server refuses a price that isn't the one shown); `onPageStartArgs` from '@earthdance/payments' validates them.
+ */
 export interface OnPageStartArgs {
   method: Method
   processor: Processor
+  totalCents: number
   replaces?: string
 }
 
@@ -84,15 +90,18 @@ export interface NewOnPagePaymentProps extends Shared {
   /** What is paid for, before a fee the payer covers; the fields show the quote's total. */
   amountCents: number
   coverFee?: boolean
-  /** The fee rates given to definePayments (its `fees`), so the page quotes as the server does. */
-  fees?: FeeRatesInput
+  /**
+   * The app's `quoteInputs` (from payments.publicApi()): the server's fee rates and card processors, so the page quotes
+   * as payments.quote does from one copy of them. The fields show once they have come.
+   */
+  quoteInputs: QuoteInputsRef
   /** A schedule's first payment: the method is saved for the next ones. Switching keeps a typed Stripe card. */
   saveForLater?: boolean
   /** The payer's name and email from the app's form, not asked again. */
   payer?: Payer
   /**
-   * The app's action around payments.startOnPage, priced on the server with payments.quote for this method (the
-   * processor must be the one given). Called only at a press, with the checkout the last press started as replaces.
+   * The app's action around payments.startOnPage, priced on the server with payments.quote for this method, passing the
+   * processor and total the page showed as `shown`. Called only at a press, with the checkout the last press started as replaces.
    */
   start: (a: OnPageStartArgs) => Promise<StartedOnPage>
   /** The same payment as a redirect (payments.start), offered when a processor's script won't load or is slow. */
@@ -114,12 +123,8 @@ export interface RetryOnPagePaymentProps extends Shared {
 
 export type OnPagePaymentProps = NewOnPagePaymentProps | RetryOnPagePaymentProps
 
-/** Said when a PayPal payment was declined; the button stays, and its next press starts again. */
-export const PAYPAL_DECLINED_NOTE = 'PayPal couldn’t take that payment. Try again, or choose another way to pay.'
-
-const SITE: Record<Processor, string> = { stripe: 'Stripe’s', paypal: 'PayPal’s' }
-
-const go = (to: ((url: string) => void) | undefined, url: string) => (to ?? ((u: string) => window.location.assign(u)))(url)
+/** Said on the card tab when the server gives a card to a processor whose key the page wasn't given (stripePublishableKey / paypalClientId). */
+export const NO_CARD_HERE = 'A card can’t be taken on this page just now. Choose another way to pay.'
 
 /** The tabs this page can show: a processor needs its key, and a retry's card tab is Stripe's form, bank accounts included. */
 function allowedTabs(p: OnPagePaymentProps): OnPagePaymentTab[] {
@@ -132,13 +137,16 @@ function allowedTabs(p: OnPagePaymentProps): OnPagePaymentTab[] {
   })
 }
 
-/** The card processor for the amount, as payments.quote gives it; an amount that isn't one yet keeps the last answer. */
-function useCardProcessor(p: OnPagePaymentProps): Processor {
-  const cardProcessors = (['stripe', 'paypal'] as const).filter((x) => (x === 'stripe' ? p.stripePublishableKey : p.paypalClientId))
+/**
+ * The card processor for the amount, as payments.quote gives it from the server's inputs (never narrowed to the keys the
+ * page has, or the page would show fields the server refuses); an amount that isn't one yet keeps the last answer.
+ */
+function useCardProcessor(p: OnPagePaymentProps, inputs: QuoteInputs | null): Processor {
+  const cardProcessors = inputs?.cardProcessors ?? []
   let now: Processor | null = null
-  if (!p.retry && cardProcessors.length && Number.isInteger(p.amountCents) && p.amountCents > 0) {
+  if (!p.retry && inputs && cardProcessors.length && Number.isInteger(p.amountCents) && p.amountCents > 0) {
     try {
-      now = quote({ amountCents: p.amountCents, method: 'card', coverFee: !!p.coverFee }, feeRates(p.fees), { cardProcessors }).processor
+      now = quote({ amountCents: p.amountCents, method: 'card', coverFee: !!p.coverFee }, inputs.fees, { cardProcessors }).processor
     } catch {
       now = null
     }
@@ -149,9 +157,9 @@ function useCardProcessor(p: OnPagePaymentProps): Processor {
 }
 
 /** What the payer is charged with this method: the quote's total. */
-function totalFor(p: NewOnPagePaymentProps, method: Method, processor: Processor): number {
+function totalFor(p: NewOnPagePaymentProps, inputs: QuoteInputs, method: Method, processor: Processor): number {
   try {
-    return quote({ amountCents: p.amountCents, method, coverFee: !!p.coverFee }, feeRates(p.fees), { cardProcessors: [processor] }).totalCents
+    return quote({ amountCents: p.amountCents, method, coverFee: !!p.coverFee }, inputs.fees, { cardProcessors: [processor] }).totalCents
   } catch {
     return p.amountCents
   }
@@ -166,12 +174,22 @@ const TAB = 'flex flex-1 flex-col items-center gap-0.5 rounded-md px-3 py-1.5 te
  * the last one started as `replaces`. If a script won't load, the payer is offered the processor's page (startRedirect).
  */
 export function OnPagePayment(props: OnPagePaymentProps) {
+  return props.retry ? <Picker props={props} inputs={null} /> : <NewPicker props={props} />
+}
+
+/** A new payment quotes with the server's inputs, fetched once and followed as they change. */
+function NewPicker({ props }: { props: NewOnPagePaymentProps }) {
+  const inputs = useQuery(props.quoteInputs, {})
+  return <Picker props={props} inputs={inputs ?? null} />
+}
+
+function Picker({ props, inputs }: { props: OnPagePaymentProps; inputs: QuoteInputs | null }) {
   const { classNames: c = {}, onMethodChange } = props
   const tabs = allowedTabs(props)
   const [chosen, setChosen] = useState<Method | undefined>(props.method)
   const wanted = props.method ?? chosen
   const tab = tabs.find((t) => t.method === wanted) ?? tabs[0]
-  const cardProcessor = useCardProcessor(props)
+  const cardProcessor = useCardProcessor(props, inputs)
   const lastRef = useRef<string | undefined>(undefined)
   const [load, setLoad] = useState<Load>('loading')
   if (!tab) return null
@@ -206,10 +224,16 @@ export function OnPagePayment(props: OnPagePaymentProps) {
         </div>
       )}
       <div role={tabs.length > 1 ? 'tabpanel' : undefined} className={c.panel}>
-        {props.retry ? <RetryPanel p={props} tab={tab} onLoad={setLoad} /> : <NewPanel p={props} tab={tab} processor={processor} lastRef={lastRef} onLoad={setLoad} />}
+        {props.retry ? (
+          <RetryPanel p={props} tab={tab} onLoad={setLoad} />
+        ) : inputs ? (
+          <NewPanel p={props} inputs={inputs} tab={tab} processor={processor} lastRef={lastRef} onLoad={setLoad} />
+        ) : (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        )}
       </div>
-      {!props.retry && props.startRedirect && (load === 'slow' || load === 'failed') && (
-        <Fallback p={props} method={method} processor={processor} lastRef={lastRef} load={load} className={c.fallback} />
+      {!props.retry && inputs && props.startRedirect && (load === 'slow' || load === 'failed') && (
+        <RedirectFallback p={props} inputs={inputs} method={method} processor={processor} lastRef={lastRef} load={load} className={c.fallback} />
       )}
     </div>
   )
@@ -217,12 +241,14 @@ export function OnPagePayment(props: OnPagePaymentProps) {
 
 function NewPanel({
   p,
+  inputs,
   tab,
   processor,
   lastRef,
   onLoad,
 }: {
   p: NewOnPagePaymentProps
+  inputs: QuoteInputs
   tab: OnPagePaymentTab
   processor: Processor
   lastRef: RefObject<string | undefined>
@@ -230,8 +256,9 @@ function NewPanel({
 }) {
   const latest = useLatest(p.start)
   const { method } = tab
+  const totalCents = totalFor(p, inputs, method, processor)
   const start = async (): Promise<OnPage> => {
-    const started = await latest.current({ method, processor, replaces: lastRef.current })
+    const started = await latest.current({ method, processor, totalCents, replaces: lastRef.current })
     lastRef.current = started.checkoutId
     return started.onPage
   }
@@ -241,8 +268,9 @@ function NewPanel({
       if (onPage.processor !== 'paypal' || onPage.clientId !== p.paypalClientId) throw new Error(WRONG_PROCESSOR)
       return onPage
     }
-    return <PaypalStartButton key="paypal-button" clientId={p.paypalClientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
+    return <PaypalCaptureButton key="paypal-button" clientId={p.paypalClientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
   }
+  if (method === 'card' && !(processor === 'paypal' ? p.paypalClientId : p.stripePublishableKey)) return <NoCardHere processor={processor} />
   if (processor === 'paypal' && p.paypalClientId) {
     return (
       <PaypalOnPagePayment
@@ -264,7 +292,7 @@ function NewPanel({
     <StripeOnPagePayment
       key="stripe"
       publishableKey={p.stripePublishableKey}
-      amountCents={totalFor(p, method, 'stripe')}
+      amountCents={totalCents}
       methods={[method === 'ach' ? 'ach' : 'card']}
       saveForLater={p.saveForLater}
       payer={p.payer}
@@ -279,6 +307,11 @@ function NewPanel({
   )
 }
 
+function NoCardHere({ processor }: { processor: Processor }) {
+  useEffect(() => console.error(`payments: the server gives this card to ${processor}, but OnPagePayment has no ${processor === 'paypal' ? 'paypalClientId' : 'stripePublishableKey'}.`), [processor])
+  return <ErrorNote error={NO_CARD_HERE} />
+}
+
 function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPagePaymentTab; onLoad: (l: Load) => void }) {
   const latest = useLatest(p.retry.start)
   if (tab.method === 'paypal' && p.paypalClientId) {
@@ -288,7 +321,7 @@ function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPag
       if (!('embedded' in started) || started.embedded.clientId !== clientId) throw new Error(WRONG_PROCESSOR)
       return started.embedded
     }
-    return <PaypalStartButton key="paypal-button" clientId={clientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
+    return <PaypalCaptureButton key="paypal-button" clientId={clientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
   }
   if (!p.stripePublishableKey) return null
   const createPayment = async () => {
@@ -313,10 +346,19 @@ function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPag
   )
 }
 
-const buttonProps = (p: OnPagePaymentProps, tab: OnPagePaymentTab) => ({ completeReturn: p.completeReturn, navigate: p.navigate, disabled: p.disabled, style: p.paypalButtonStyle, note: tab.note })
+const buttonProps = (p: OnPagePaymentProps, tab: OnPagePaymentTab) => ({
+  completeReturn: p.completeReturn,
+  paypalOnly: true,
+  navigate: p.navigate,
+  disabled: p.disabled,
+  style: p.paypalButtonStyle,
+  note: tab.note,
+})
 
-function Fallback({
+/** The fallback that starts the same payment as a redirect (the app's startRedirect) and goes to the processor's page. */
+function RedirectFallback({
   p,
+  inputs,
   method,
   processor,
   lastRef,
@@ -324,6 +366,7 @@ function Fallback({
   className,
 }: {
   p: NewOnPagePaymentProps
+  inputs: QuoteInputs
   method: Method
   processor: Processor
   lastRef: RefObject<string | undefined>
@@ -337,130 +380,12 @@ function Fallback({
       if (!p.startRedirect) return
       setError(null)
       try {
-        const started = await p.startRedirect({ method, processor, replaces: lastRef.current })
+        const started = await p.startRedirect({ method, processor, totalCents: totalFor(p, inputs, method, processor), replaces: lastRef.current })
         lastRef.current = started.checkoutId
-        go(p.leave, started.redirectUrl)
+        navigateTo(p.leave, started.redirectUrl)
       } catch (err) {
         setError(errorMessage(err, 'The payment couldn’t be started. Please try again.'))
       }
     })
-  return (
-    <div className={cn('flex flex-col gap-1', className)}>
-      <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-        {load === 'failed' ? 'The payment form didn’t load.' : 'Having trouble?'}
-        <Button variant="outline" disabled={busy || p.disabled} onClick={() => void redirect()}>
-          Pay on {SITE[processor]} site instead
-        </Button>
-      </p>
-      <ErrorNote error={error} />
-    </div>
-  )
-}
-
-// The parts of PayPal's SDK the button uses (JS SDK v5, the buttons component).
-interface PaypalButtonSdk {
-  FUNDING?: { PAYPAL?: string }
-  Buttons(o: {
-    fundingSource?: string
-    style: Record<string, string | number>
-    createOrder: () => Promise<string>
-    onApprove: (data: { orderID: string }) => Promise<void>
-    onCancel: () => void
-    onError: (err: unknown) => void
-  }): { render(el: HTMLElement): Promise<void>; close?(): Promise<void> }
-}
-
-/**
- * PayPal's own button, whose order is made at its press (`order`, the app's start). On approval the payment is captured;
- * a decline is said and the button stays, its next press starting again. Anything else goes to the order's return page,
- * which asks the server how it stands, as PaypalButtons does.
- */
-function PaypalStartButton(a: {
-  clientId: string
-  order: () => Promise<{ orderId: string; returnUrl: string }>
-  completeReturn: CompleteReturnRef
-  navigate?: (url: string) => void
-  disabled?: boolean
-  style?: Record<string, string | number>
-  note?: string
-  onLoad: (load: Load) => void
-}) {
-  const capture = useAction(a.completeReturn)
-  const box = useRef<HTMLDivElement>(null)
-  const [load, setLoad] = useState<Load>('loading')
-  useSlow(load, setLoad)
-  useReportLoad(load, a.onLoad)
-  const [error, setError] = useState<string | null>(null)
-  // Once paid (or gone to the return page to find out), no press may start another payment.
-  const done = useRef(false)
-  const paying = useRef<{ orderId: string; returnUrl: string } | null>(null)
-  const latest = useLatest({ capture, order: a.order, navigate: a.navigate, disabled: a.disabled })
-  const styleKey = JSON.stringify(a.style ?? {})
-  const { clientId } = a
-
-  useEffect(() => {
-    let live = true
-    let rendered: ReturnType<PaypalButtonSdk['Buttons']> | null = null
-    loadScript(paypalSdkUrl(clientId), 'paypal').then(
-      () => {
-        const sdk = (window as unknown as { paypal?: PaypalButtonSdk }).paypal
-        if (!live || !box.current) return
-        if (!sdk) return setLoad('failed')
-        rendered = sdk.Buttons({
-          fundingSource: sdk.FUNDING?.PAYPAL ?? 'paypal',
-          style: { layout: 'vertical', shape: 'rect', color: 'gold', label: 'paypal', ...(JSON.parse(styleKey) as Record<string, string | number>) },
-          createOrder: async () => {
-            if (done.current || latest.current.disabled) throw new Error('This payment can’t be started now.')
-            setError(null)
-            try {
-              paying.current = await latest.current.order()
-              return paying.current.orderId
-            } catch (err) {
-              if (live) setError(errorMessage(err, 'The payment couldn’t be started. Please try again.'))
-              throw err
-            }
-          },
-          onApprove: async ({ orderID }) => {
-            const order = paying.current
-            let r: { status: string; declined?: true } | null = null
-            try {
-              r = await latest.current.capture({ processor: 'paypal', token: orderID })
-            } catch {
-              // The return page asks again and says how it stands.
-            }
-            if (r?.declined || r?.status === 'failed') {
-              if (live) setError(PAYPAL_DECLINED_NOTE)
-              return
-            }
-            done.current = true
-            if (order) go(latest.current.navigate, order.returnUrl)
-          },
-          onCancel: () => setError(null),
-          onError: (err) => {
-            console.error('payments: PayPal’s button:', err)
-            if (live) setError((said) => said ?? 'PayPal had a problem just now. Try again, or choose another way to pay.')
-          },
-        })
-        rendered.render(box.current).then(
-          () => live && setLoad('ready'),
-          () => live && setLoad('failed'),
-        )
-      },
-      () => live && setLoad('failed'),
-    )
-    return () => {
-      live = false
-      void rendered?.close?.().catch(() => {})
-    }
-  }, [clientId, styleKey, latest])
-
-  return (
-    <div className={cn('flex flex-col gap-2', a.disabled && 'pointer-events-none opacity-50')}>
-      {load !== 'ready' && load !== 'failed' && <p className="text-sm text-muted-foreground">Loading PayPal…</p>}
-      {load === 'failed' && <ErrorNote error="PayPal didn’t load. Reload the page, or use another way to pay." />}
-      <div ref={box} />
-      {a.note && <p className="text-xs text-muted-foreground">{a.note}</p>}
-      <ErrorNote error={error} />
-    </div>
-  )
+  return <Fallback load={load} processor={processor} onFallback={() => void redirect()} disabled={busy || p.disabled} error={error} className={className} />
 }

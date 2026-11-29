@@ -17,6 +17,10 @@ import type * as lib from "../lib.js";
 import type * as limits from "../limits.js";
 import type * as maintenance from "../maintenance.js";
 import type * as refunds from "../refunds.js";
+import type * as scheduleHelpers from "../scheduleHelpers.js";
+import type * as scheduleMethod from "../scheduleMethod.js";
+import type * as schedulePeriods from "../schedulePeriods.js";
+import type * as scheduleView from "../scheduleView.js";
 import type * as schedules from "../schedules.js";
 import type * as settings from "../settings.js";
 
@@ -37,6 +41,10 @@ const fullApi: ApiFromModules<{
   limits: typeof limits;
   maintenance: typeof maintenance;
   refunds: typeof refunds;
+  scheduleHelpers: typeof scheduleHelpers;
+  scheduleMethod: typeof scheduleMethod;
+  schedulePeriods: typeof schedulePeriods;
+  scheduleView: typeof scheduleView;
   schedules: typeof schedules;
   settings: typeof settings;
 }> = anyApi as any;

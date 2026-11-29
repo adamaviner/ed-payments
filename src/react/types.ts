@@ -16,6 +16,9 @@ export type PaymentsPublicApi = ApiFromModules<{ payments: ReturnType<typeof pub
 /** The app's `completeReturn` (from payments.publicApi()). */
 export type CompleteReturnRef = PaymentsPublicApi['completeReturn']
 
+/** The app's `quoteInputs` (from payments.publicApi()): the server's fee rates and card processors, which OnPagePayment quotes with. */
+export type QuoteInputsRef = PaymentsPublicApi['quoteInputs']
+
 /**
  * What the app's authorize.admin query gets as `auth` (ed-schedule: `{ token }`). Opaque to the library
  * (the server takes any value); a Convex value, so it can be sent. Apps on Convex auth leave it out.

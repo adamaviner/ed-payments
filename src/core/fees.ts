@@ -122,6 +122,15 @@ export function compareProcessingFees(netCents: number, covered: boolean, schedu
   return { cardFeeCents, achFeeCents, achSavingsCents: Math.max(0, cardFeeCents - achFeeCents), steerToAch: isLargeTransaction(cardTotalCents, thresholdCents) }
 }
 
+/**
+ * What quote needs besides the payment: the app's fee rates and the processors that take a card (those the deployment
+ * has keys for). The server's payments.quoteInputs(); publicApi().quoteInputs hands the same to the page.
+ */
+export interface QuoteInputs {
+  fees: FeeRates
+  cardProcessors: Processor[]
+}
+
 export interface QuoteArgs {
   /** What the thing costs, before any fee the payer covers. */
   amountCents: number
@@ -160,19 +169,20 @@ export function quote(a: QuoteArgs, rates: FeeRates, o: { cardProcessors?: reado
   return { processor, method: a.method, amountCents: a.amountCents, feeCents, totalCents: a.amountCents + (a.coverFee ? feeCents : 0) }
 }
 
-/** What a card charge of this amount costs at each processor, and the cheaper one. */
+/** What a card payment of this amount costs at each processor, and the one quote gives it to. */
 export interface CardProcessorChoice {
   processor: Processor
   feeCents: Record<Processor, number>
 }
 
 /**
- * Which processor a card for a charge of `amountCents` should go to: the one whose fee (from the app's
- * rates) is lower, Stripe on a tie. With a percentage plus a fixed fee each, one is cheaper below a
- * crossover and the other above it (2.9% + 30¢ against 1.99% + 49¢ cross near $21).
+ * Which processor a card for `amountCents` goes to, as quote decides it (the lower fee, Stripe on a tie, among
+ * `cardProcessors`), with each processor's fee. When the payer covers the fee it is the gross-up that is compared, so
+ * near the crossover (2.9% + 30¢ against 1.99% + 49¢, about $21) the answer can differ from the one without.
  */
-export function cheaperCardProcessor(amountCents: number, rates: FeeRates): CardProcessorChoice {
-  assertCents('amountCents', amountCents)
-  const feeCents = { stripe: estimateProcessingFee(amountCents, rates.stripe.card), paypal: estimateProcessingFee(amountCents, rates.paypal.card) }
-  return { processor: feeCents.paypal < feeCents.stripe ? 'paypal' : 'stripe', feeCents }
+export function cheaperCardProcessor(amountCents: number, rates: FeeRates, o: { coverFee?: boolean; cardProcessors?: readonly Processor[] } = {}): CardProcessorChoice {
+  const coverFee = o.coverFee ?? false
+  const { processor } = quote({ amountCents, method: 'card', coverFee }, rates, { cardProcessors: o.cardProcessors })
+  const fee = (x: Processor) => processingFeeFor(amountCents, rates[x].card, coverFee)
+  return { processor, feeCents: { stripe: fee('stripe'), paypal: fee('paypal') } }
 }

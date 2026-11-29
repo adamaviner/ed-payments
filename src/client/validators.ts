@@ -190,3 +190,9 @@ export type ScheduleCharged<T = unknown> = Args<T, 'scheduleCharged'>
 export type ScheduleFailed<T = unknown> = Args<T, 'scheduleFailed'>
 export type ScheduleChanged<T = unknown> = Args<T, 'scheduleChanged'>
 export type IssueSummary = Infer<typeof issueArg>
+
+/**
+ * The arguments OnPagePayment's start (and startRedirect) gives the app's action at a press: `args: { ...onPageStartArgs,
+ * email: v.string() }`. Pass processor and totalCents to startOnPage as `shown`, and replaces as they are.
+ */
+export const onPageStartArgs = { method, processor, totalCents: v.number(), replaces: v.optional(v.string()) }

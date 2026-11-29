@@ -4,10 +4,12 @@
 //   publicApi(): the buyer-facing return page, rate-limited
 import { actionGeneric, internalActionGeneric, internalMutationGeneric, mutationGeneric, paginationOptsValidator, queryGeneric } from 'convex/server'
 import { ConvexError, v, type GenericValidator } from 'convex/values'
+import type { QuoteInputs } from '../core/fees.js'
 import { stripe } from '../core/stripe.js'
 import type { Payments, RunQueryCtx, Who } from './index.js'
 import type { PaypalHistory } from './paypalHistory.js'
 import { giveUpPaypalCharge } from './paypalVault.js'
+import { completeReturn } from './hosted.js'
 import { findIntent, settleIntent } from './saved.js'
 
 const processor = v.union(v.literal('stripe'), v.literal('paypal'))
@@ -289,6 +291,12 @@ export function adminApi<C extends GenericValidator>(p: Payments<C>, o: AdminApi
 export function publicApi<C extends GenericValidator>(p: Payments<C>) {
   return {
     /**
+     * What OnPagePayment quotes with: the deployment's fee rates and the processors that take a card, the inputs
+     * payments.quote uses, so the page shows the total and card fields the server will start. No rate limit: it reads
+     * no table and asks no processor, and Convex serves every caller the same cached answer.
+     */
+    quoteInputs: queryGeneric({ args: {}, handler: async (): Promise<QuoteInputs> => p.quoteInputs() }),
+    /**
      * The page the buyer comes back to: `token` is Stripe's session_id (or payment_intent) or PayPal's
      * token. Settles the checkout if the processor says it's paid and the webhook hasn't arrived;
      * safe to reload. Says only how it stands, nothing about the payer. PayPal's buttons on the app's
@@ -298,8 +306,8 @@ export function publicApi<C extends GenericValidator>(p: Payments<C>) {
     completeReturn: actionGeneric({
       args: { processor, token: v.string() },
       handler: async (ctx, a): Promise<{ status: string; purpose: string; ref: { type: string; id: string }; declined?: true; reordered?: true } | null> => {
-        await p.takeLimits(ctx, 'return', `token:${a.token.slice(0, 80)}`, 4)
-        const r = await p.completeReturn(ctx, a)
+        // Counted once the token is a checkout's, per checkout: a token no checkout has (had) asks nothing of a processor and costs no one.
+        const r = await completeReturn(p, ctx, a, { limit: (checkoutId) => p.takeLimits(ctx, 'return', `checkout:${checkoutId}`, 4) })
         return r && { status: r.status, purpose: r.purpose, ref: r.ref, ...(r.declined ? { declined: r.declined } : {}), ...(r.reordered ? { reordered: r.reordered } : {}) }
       },
     }),
