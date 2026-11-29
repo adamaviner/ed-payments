@@ -11,7 +11,7 @@ disputes and reconciliation. An app prices things, keeps its own records and dec
 means for them, in callbacks. It never calls Stripe or PayPal itself. The rules an app (and a
 coding agent working in it) follows are in [`AGENTS.md`](AGENTS.md), shipped in the package.
 
-**Status:** v0.10.0: payments in USD, one-off and monthly (schedules): hosted, embedded and on-page checkouts (Stripe Checkout or Payment Element, PayPal), saved
+**Status:** v0.11.0: payments in USD, one-off and monthly (schedules): hosted, embedded and on-page checkouts (Stripe Checkout or Payment Element, PayPal), saved
 methods charged off-session (Stripe cards and bank accounts, PayPal-vaulted cards and PayPal accounts), on-session retries. Not here: subscriptions, order models, emails.
 The plans it was built from are ed-schedule's `payments_library_plan.md` (v0.1) and the v0.2 plan
 ("own all payment paths, bids included").
@@ -20,7 +20,7 @@ The plans it was built from are ed-schedule's `payments_library_plan.md` (v0.1) 
 
 The example app (`example/convex`) is a complete host; these are its files.
 
-**1. Install and mount.** `npm install github:adamaviner/ed-payments#v0.10.0` (pnpm: `pnpm add ...`).
+**1. Install and mount.** `npm install github:adamaviner/ed-payments#v0.11.0` (pnpm: `pnpm add ...`).
 
 ```ts
 // convex/convex.config.ts
@@ -915,7 +915,7 @@ the webhooks registered on the live deployment:
 
 ## Upgrade notes
 
-### v0.11.0 (unreleased)
+### v0.11.0
 
 - **One payment per thing (`ref` and `purpose`):** `start` and `startScheduleCheckout` without `replaces` now refuse a
   thing already paid or on its way ("This is already paid.") and take its open checkout as `replaces`, closing it when
