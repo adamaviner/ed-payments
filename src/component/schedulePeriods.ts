@@ -1,0 +1,160 @@
+// A schedule's periods: a checkout made for one, its payment or failure settled in the checkout's transaction, the next
+// period, a retry or lapsing (called from checkouts.ts).
+import type { Doc, Id } from './_generated/dataModel.js'
+import { type MutationCtx } from './_generated/server.js'
+import { type DeclineKind } from '../core/declines.js'
+import { chargeTimeOf, retryTime, shiftPeriod } from '../core/schedule.js'
+import { DAY, tellHost, changed } from './scheduleHelpers.js'
+
+/** A checkout was made for a schedule (checkouts.create): it is the period's latest try. */
+export async function noteScheduleCheckout(ctx: MutationCtx, scheduleId: Id<'schedules'>, checkoutId: Id<'checkouts'>, period: string, offSession: boolean, now: number) {
+  const s = await ctx.db.get(scheduleId)
+  if (!s) return
+  if (!offSession) {
+    await ctx.db.patch(s._id, { lastCheckoutId: checkoutId, updatedAt: now })
+    return
+  }
+  if (s.period !== period) return
+  // Looked at again in a day if no outcome ever comes back; an outcome sets the real next time.
+  await ctx.db.patch(s._id, { lastCheckoutId: checkoutId, periodAttempts: s.periodAttempts + 1, nextChargeAt: now + DAY, updatedAt: now })
+}
+
+/**
+ * One refusal of the schedule's current period: retried later, or (retries used up, or a hard decline)
+ * lapsed. A paused schedule (a charge on its way when the payer paused) stays paused until its own
+ * time, when the period is charged again; only the error is kept, and the host told.
+ */
+export async function failPeriod(ctx: MutationCtx, s: Doc<'schedules'>, f: { period: string; reason: string; declineCode?: string; kind: DeclineKind; now: number; checkoutId?: Id<'checkouts'> }) {
+  if (s.status === 'paused') {
+    await ctx.db.patch(s._id, { period: f.period, lastError: f.reason, updatedAt: f.now })
+    const reported = {
+      checkoutId: f.checkoutId ?? null,
+      period: f.period,
+      attempt: s.failures + 1,
+      final: false,
+      reason: f.reason,
+      declineCode: f.declineCode ?? null,
+      declineKind: f.kind,
+      nextRetryAt: null,
+    }
+    return await tellHost(ctx, s._id, 'onFailed', reported, f.now, f.checkoutId)
+  }
+  const failures = (s.period === f.period ? s.failures : 0) + 1
+  const firstFailedAt = failures === 1 ? f.now : (s.firstFailedAt ?? f.now)
+  const retry = retryTime({ firstFailedAt, failures, kind: f.kind, retryDays: s.retryDays, hourUTC: s.hourUTC })
+  await ctx.db.patch(s._id, {
+    period: f.period,
+    failures,
+    firstFailedAt,
+    lastError: f.reason,
+    updatedAt: f.now,
+    ...(retry === null ? { status: 'lapsed' as const, endReason: f.reason, endedBy: undefined, endedAt: f.now } : { status: 'past_due' as const, nextChargeAt: retry }),
+  })
+  await tellHost(
+    ctx,
+    s._id,
+    'onFailed',
+    { checkoutId: f.checkoutId ?? null, period: f.period, attempt: failures, final: retry === null, reason: f.reason, declineCode: f.declineCode ?? null, declineKind: f.kind, nextRetryAt: retry },
+    f.now,
+    f.checkoutId,
+  )
+}
+
+/** A period was paid or is on its way (a bank debit): the schedule moves to the next period. */
+export async function advance(ctx: MutationCtx, s: Doc<'schedules'>, period: string, now: number) {
+  const lastPaidPeriod = s.lastPaidPeriod && s.lastPaidPeriod > period ? s.lastPaidPeriod : period
+  if (s.period > period) {
+    if (lastPaidPeriod !== s.lastPaidPeriod) await ctx.db.patch(s._id, { lastPaidPeriod, updatedAt: now })
+    return
+  }
+  const next = shiftPeriod(period, 1)
+  // A schedule still waiting for its PayPal token is due at once, so the worker's next run reads the
+  // order for it (claim's check_vault), and again each hour until the wait is over, when the payer
+  // is asked for another method rather than at the next charge.
+  const nextChargeAt = s.paypalVaultPending ? Math.min(chargeTimeOf(next, s), now) : chargeTimeOf(next, s)
+  await ctx.db.patch(s._id, {
+    lastPaidPeriod,
+    period: next,
+    periodAttempts: 0,
+    failures: 0,
+    firstFailedAt: undefined,
+    lastError: undefined,
+    // A paused or ended schedule keeps its own next time (or none).
+    ...(s.status === 'active' || s.status === 'past_due' || s.status === 'starting' ? { status: 'active' as const, nextChargeAt } : {}),
+    updatedAt: now,
+  })
+}
+
+export type CheckoutDoc = Doc<'checkouts'>
+
+/**
+ * A schedule that never started because its first checkout expired or failed, whose first payment
+ * arrived anyway on a checkout the payer didn't cancel: it starts after all.
+ */
+export const revivable = (s: Doc<'schedules'>, c: Pick<CheckoutDoc, 'schedulePeriod' | 'cancelledByBuyerAt' | 'closedBy'>) =>
+  s.status === 'cancelled' && s.neverStarted === true && (c.cancelledByBuyerAt === undefined || c.closedBy === 'press') && c.schedulePeriod === s.firstPeriod
+
+/** A schedule's first payment arrived (or is on its way): it starts. */
+export async function start(ctx: MutationCtx, s: Doc<'schedules'>, c: CheckoutDoc, now: number) {
+  if (s.status === 'cancelled') await ctx.db.patch(s._id, { endReason: undefined, endedAt: undefined, endedBy: undefined, neverStarted: undefined })
+  await advance(ctx, { ...s, status: 'starting' }, c.schedulePeriod ?? s.period, now)
+  await changed(ctx, s, ['started'], { now })
+}
+
+export async function scheduleProcessing(ctx: MutationCtx, c: CheckoutDoc, now: number) {
+  const s = c.scheduleId ? await ctx.db.get(c.scheduleId) : null
+  if (!s || !c.schedulePeriod) return
+  if (s.status === 'starting' || revivable(s, c)) return await start(ctx, s, c, now)
+  if (s.status !== 'cancelled') await advance(ctx, s, c.schedulePeriod, now)
+}
+
+export async function schedulePaid(ctx: MutationCtx, c: CheckoutDoc, paid: { paidCents: number; paymentRef: string }, now: number) {
+  const s = c.scheduleId ? await ctx.db.get(c.scheduleId) : null
+  if (!s || !c.schedulePeriod) return
+  const first = c.schedulePeriod === s.firstPeriod
+  if (s.status === 'starting' || revivable(s, c)) await start(ctx, s, c, now)
+  else if (s.status !== 'cancelled') await advance(ctx, s, c.schedulePeriod, now)
+  await tellHost(ctx, s._id, 'onCharged', { checkoutId: c._id, period: c.schedulePeriod, paidCents: paid.paidCents, paymentRef: paid.paymentRef, first }, now, c._id)
+}
+
+/**
+ * A schedule's charge was refused, bounced or given up. The current period is retried or lapses. A
+ * bank debit that bounces after the schedule moved on takes it back to that period, unless the next
+ * period was already tried; then the host is only told.
+ */
+export async function scheduleFailed(ctx: MutationCtx, c: CheckoutDoc, f: { reason: string; declineCode?: string; kind?: DeclineKind; wasProcessing: boolean }, now: number) {
+  const s = c.scheduleId ? await ctx.db.get(c.scheduleId) : null
+  const period = c.schedulePeriod
+  if (!s || !period || s.status === 'cancelled') return
+  if (s.status === 'starting') return await notStarted(ctx, s, 'The first payment failed.', now)
+  const kind = f.kind ?? 'soft'
+  if (s.period === period) return await failPeriod(ctx, s, { period, reason: f.reason, declineCode: f.declineCode, kind, now, checkoutId: c._id })
+  if (f.wasProcessing && s.period === shiftPeriod(period, 1) && s.periodAttempts === 0) {
+    const lastPaidPeriod = s.lastPaidPeriod === period ? undefined : s.lastPaidPeriod
+    const back = { ...s, period, failures: 0, lastPaidPeriod }
+    await ctx.db.patch(s._id, { period, failures: 0, firstFailedAt: undefined, lastPaidPeriod, status: s.status === 'lapsed' ? 'active' : s.status })
+    return await failPeriod(ctx, back, { period, reason: f.reason, declineCode: f.declineCode, kind, now, checkoutId: c._id })
+  }
+  await tellHost(
+    ctx,
+    s._id,
+    'onFailed',
+    { checkoutId: c._id, period, attempt: 1, final: false, reason: f.reason, declineCode: f.declineCode ?? null, declineKind: kind, nextRetryAt: null },
+    now,
+    c._id,
+  )
+}
+
+/**
+ * A starting schedule's first checkout was abandoned or failed: the schedule never starts. Quiet: closed by another press
+ * in the same attempt (replaces, or another payment of the chain came first), which the app follows by the press itself.
+ */
+export async function scheduleAbandoned(ctx: MutationCtx, c: CheckoutDoc, now: number, o: { quiet?: boolean } = {}) {
+  const s = c.scheduleId ? await ctx.db.get(c.scheduleId) : null
+  if (s?.status === 'starting') await notStarted(ctx, s, 'The first payment wasn’t completed.', now, o.quiet)
+}
+
+export async function notStarted(ctx: MutationCtx, s: Doc<'schedules'>, reason: string, now: number, quiet = false) {
+  await ctx.db.patch(s._id, { status: 'cancelled', endReason: reason, endedAt: now, updatedAt: now, neverStarted: true })
+  if (!quiet) await changed(ctx, s, ['not_started'], { reason, now })
+}

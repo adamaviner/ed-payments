@@ -30,11 +30,11 @@ the v0.2 plan ("own all payment paths, bids included").
 
 ## Where things are
 
-- Facade: `src/client/index.ts` (`Payments`); hosted checkouts and the return page: `src/client/hosted.ts`; refunds `src/client/refunds.ts` + `src/component/refunds.ts`; sweep `src/client/sweep.ts`
-- On-page presses and one payment per thing (replaces, reuse, chains): `hosted.ts` `begin` / `reuseOrClose` / `reopen` + `src/component/checkouts.ts` `createForRef` / `chainOf` / `closeChain`; `startOnPage` in `src/client/schedules.ts`; the picker in `src/react/onPagePayment.tsx`
+- Facade: `src/client/index.ts` (`Payments`); hosted checkouts: starting `src/client/hosted.ts` (re-exports the rest), settling `hostedSettle.ts`, the return page and `cancel` `hostedReturn.ts`, reuse and replacing `hostedReuse.ts`; refunds `src/client/refunds.ts` + `src/component/refunds.ts`; sweep `src/client/sweep.ts`
+- On-page presses and one payment per thing (replaces, reuse, chains): `hosted.ts` `begin` + `hostedReuse.ts` `reuseOrClose` / `reopen` + `src/component/checkouts.ts` `createForRef` / `chainOf` / `closeChain`; `startOnPage` in `src/client/schedules.ts`; the picker in `src/react/onPagePayment.tsx`
 - Quote and fees: `src/core/fees.ts`
 - Saved methods + off-session charges: `src/client/saved.ts`; PayPal vault: `src/client/paypalVault.ts`
-- Monthly schedules: `src/component/schedules.ts` (state) + `src/client/schedules.ts` (charging)
+- Monthly schedules: `src/component/schedules.ts` (the registered functions; helpers in `scheduleView.ts` the view, `scheduleHelpers.ts` host callbacks and restart, `schedulePeriods.ts` a period's checkout, payment, failure and retry, `scheduleMethod.ts` the saved method) + `src/client/schedules.ts` (charging)
 - Admin functions: `src/client/api.ts` (`adminApi` / `publicApi` / `worker`); admin page: `src/react/PaymentsAdminPage.tsx`
 - Fakes: `src/testing/fake{Stripe,Paypal}.ts`; every route they answer and every webhook they make has a line in
   `src/testing/contract.test.ts` (`drift` in `src/testing/drift.ts`)
