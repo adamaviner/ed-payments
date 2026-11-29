@@ -616,6 +616,17 @@ describe('startOnPage: one ref for the whole attempt, one-off or monthly', () =>
     await expect(press(t, { monthly: true })).rejects.toThrow('This is already paid.')
     expect((await t.query(api.monthly.list, { donor: 'd1' })).map((x) => x.status)).toEqual(['cancelled'])
   })
+  test('one payment per thing: a monthly gift whose schedule has ended no longer counts, so the same ref can start again; while it runs, it refuses', async () => {
+    const { t, status } = setup()
+    const first = await press(t, { monthly: true })
+    await t.fetch('/stripe/webhook', await stripe.confirm((await status(first.checkoutId)).processorCheckoutId!))
+    expect((await status(first.checkoutId)).status).toBe('paid')
+    await expect(press(t, { monthly: true })).rejects.toThrow('This is already paid.')
+    await t.mutation(api.monthly.cancel, { scheduleId: first.scheduleId!, reason: 'Moving away' })
+    const again = await press(t, { monthly: true })
+    expect(again).toMatchObject({ reused: false })
+    expect(again.checkoutId).not.toBe(first.checkoutId)
+  })
 })
 
 describe('PayPal saves the method after the first payment (vault APPROVED)', () => {

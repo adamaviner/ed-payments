@@ -788,7 +788,7 @@ not refunded in full) or a bank payment on its way refuses the start ("This is a
 already on its way."), with nothing made and no start counted; one still open is taken as `replaces` (reused when nothing
 that matters changed, else closed and the new one linked to it, as above), so if both are paid anyway the chain decides
 which one counts. One the buyer cancelled, that expired or failed, or that was turned away (`refund_needed`) doesn't stop a
-new start. Off-session charges (`chargeSaved`, a schedule's months) and on-session retries keep their own keys and don't
+new start, nor does a schedule's first payment once that schedule is cancelled or lapsed (the member can rejoin under the same ref). Off-session charges (`chargeSaved`, a schedule's months) and on-session retries keep their own keys and don't
 count. So give each order, registration or gift its own ref, never one that many payments share (an offering sold more than
 once, a person's test payments). Paying in parts names the part in `purpose` (`rentalDeposit` and `rentalFinal` on one
 ref) or uses a ref per part. `onPaid` refusing what the app's own records say is already paid stays the backstop.
