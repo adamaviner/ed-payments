@@ -133,7 +133,10 @@ async function recheckProcessing(p: Payments, ctx: RunActionCtx & { scheduler: S
     return
   }
   const keys = p.stripeKeys()
-  if (c.kind === 'hosted') return void (await p.settleStripeSession(ctx, c.id, await stripe.retrieveSession(keys, id, { fetch: p.fetch })))
+  if (c.kind === 'hosted') {
+    await p.settleStripeSession(ctx, c.id, await stripe.retrieveSession(keys, id, { fetch: p.fetch }))
+    return
+  }
   const pi = await stripe.paymentIntent(keys, id, { fetch: p.fetch })
   if (await settleIntent(p, ctx, c, pi)) return
   const state = intentState(pi)

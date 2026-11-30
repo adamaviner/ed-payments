@@ -38,14 +38,14 @@ async function sha256Hex(text: string): Promise<string> {
  * The owner as PayPal's merchant_customer_id: `<app>.<type>.<id>`, or the app and a hash of that when
  * it is too long or has characters PayPal refuses (1–64 of [0-9a-zA-Z-_.^*$@#]).
  */
-export async function paypalOwnerTag(app: string, owner: Ref): Promise<string> {
+async function paypalOwnerTag(app: string, owner: Ref): Promise<string> {
   const plain = `${app}.${owner.type}.${owner.id}`
   if (plain.length <= 64 && /^[0-9a-zA-Z\-_.^*$@#]+$/.test(plain)) return plain
   return `${app.replace(/[^0-9a-zA-Z\-_]/g, '').slice(0, 20)}.${(await sha256Hex(plain)).slice(0, 40)}`
 }
 
 /** PayPal-Request-Id allows 108 characters; longer charge keys are hashed (the same key, the same id). */
-export async function chargeRequestId(chargeKey: string): Promise<string> {
+async function chargeRequestId(chargeKey: string): Promise<string> {
   return chargeKey.length <= 100 ? `charge-${chargeKey}` : `charge-${(await sha256Hex(chargeKey)).slice(0, 64)}`
 }
 
@@ -86,7 +86,7 @@ export async function setupPaypalMethod(
     )
     return { setupTokenId: token.id, clientId: keys.clientId }
   } catch (err) {
-    console.error(`payments: PayPal setup token for ${a.owner.type}:${a.owner.id} failed: ${errorText(err)}`)
+    console.error(`payments: making a PayPal setup token failed: ${errorText(err)}`)
     throw new ConvexError('PayPal couldn’t start saving a payment method just now. Please try again in a moment.')
   }
 }

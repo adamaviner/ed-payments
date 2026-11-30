@@ -50,7 +50,7 @@ export const create = mutation({
     const live = a.paymentMethodId ? await scheduleForThing(ctx, a) : null
     if (live) {
       if (!sameSchedule(live, a)) throw new ConvexError('This already has a schedule. Change or cancel that one instead.')
-      return { id: live._id as string, created: false, lastCheckoutId: live.lastCheckoutId ?? null }
+      return { id: live._id, created: false, lastCheckoutId: live.lastCheckoutId ?? null }
     }
     const at = Math.max(firstChargeAt, now)
     const id = await ctx.db.insert('schedules', {
@@ -65,7 +65,7 @@ export const create = mutation({
       createdAt: now,
       updatedAt: now,
     })
-    return { id: id as string, created: true, lastCheckoutId: null }
+    return { id, created: true, lastCheckoutId: null }
   },
 })
 

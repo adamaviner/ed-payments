@@ -31,7 +31,7 @@ export interface SavedMethod {
 }
 
 /** Tries of an off-session charge whose outcome is unknown before a person is asked; a minute more between each. */
-export const MAX_CHARGE_ATTEMPTS = 5
+const MAX_CHARGE_ATTEMPTS = 5
 const RETRY_STEP_MS = 60_000
 /** An off-session charge still waiting this long after its last try is tried again by the sweep. */
 const CHARGE_STALE_MS = 10 * 60_000

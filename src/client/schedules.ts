@@ -244,7 +244,7 @@ async function discard(p: Payments, ctx: RunActionCtx, scheduleId: string) {
  * Charges a schedule if it is due (the component decides, keyed by period), returning the checkout id,
  * or null when there was nothing to charge.
  */
-export async function chargeDue(p: Payments, ctx: SchedulerCtx, scheduleId: string): Promise<string | null> {
+async function chargeDue(p: Payments, ctx: SchedulerCtx, scheduleId: string): Promise<string | null> {
   const plan = await ctx.runMutation(p.component.schedules.claim, { id: scheduleId, app: p.app, now: Date.now() })
   if (plan.action === 'check_vault') {
     await checkPaypalVault(p, ctx, plan.orderId)

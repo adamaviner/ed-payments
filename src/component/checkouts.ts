@@ -45,7 +45,10 @@ const createArgs = {
  * past the rate limits. A charge key already used is the same charge: its checkout is returned (not
  * made), and a different charge under it is refused, as Stripe refuses a key reused with other parameters.
  */
-async function insertCheckout(ctx: MutationCtx, { limits, now, retryOf, scheduleId, ...a }: ObjectType<typeof createArgs>): Promise<{ id: Id<'checkouts'>; created: boolean }> {
+async function insertCheckout(
+  ctx: MutationCtx,
+  { limits, now, retryOf, scheduleId: givenSchedule, schedulePeriod: givenPeriod, ...a }: ObjectType<typeof createArgs>,
+): Promise<{ id: Id<'checkouts'>; created: boolean }> {
   if (!Number.isInteger(a.amountCents) || a.amountCents < 1) throw new ConvexError('A checkout needs an amount of at least one cent.')
   // The same charge key is the same charge: two calls at once make one row.
   if (a.chargeKey) {
@@ -73,22 +76,22 @@ async function insertCheckout(ctx: MutationCtx, { limits, now, retryOf, schedule
   }
   // A retry pays what its charge was for: a schedule's charge carries its schedule and period on,
   // so paying the retry pays the period and a second payment for it is owed back.
-  const from = original && !scheduleId ? await ctx.db.get(original) : null
-  if (from?.scheduleId && from.schedulePeriod) {
-    scheduleId = from.scheduleId
-    a.schedulePeriod = from.schedulePeriod
-  }
+  const from = original && !givenSchedule ? await ctx.db.get(original) : null
+  const inherited = from?.scheduleId && from.schedulePeriod ? { scheduleId: from.scheduleId, period: from.schedulePeriod } : null
+  const scheduleId = inherited?.scheduleId ?? givenSchedule
+  const schedulePeriod = inherited?.period ?? givenPeriod
   const schedule = scheduleId ? ctx.db.normalizeId('schedules', scheduleId) : null
-  if (scheduleId && (!schedule || !a.schedulePeriod)) throw new ConvexError(`No schedule ${scheduleId}.`)
+  if (scheduleId && (!schedule || !schedulePeriod)) throw new ConvexError(`No schedule ${scheduleId}.`)
   const id = await ctx.db.insert('checkouts', {
     ...a,
     ...(original ? { retryOf: original } : {}),
     ...(schedule ? { scheduleId: schedule } : {}),
+    ...(schedulePeriod ? { schedulePeriod } : {}),
     status: 'created',
     refundedCents: 0,
     createdAt: now,
   })
-  if (schedule && a.schedulePeriod) await noteScheduleCheckout(ctx, schedule, id, a.schedulePeriod, a.kind === 'offSession', now)
+  if (schedule && schedulePeriod) await noteScheduleCheckout(ctx, schedule, id, schedulePeriod, a.kind === 'offSession', now)
   return { id, created: true }
 }
 
