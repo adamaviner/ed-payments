@@ -139,6 +139,7 @@ export async function startSchedule<T>(p: Payments, ctx: SchedulerCtx, a: StartS
     anchorDay: a.anchorDay ?? anchorDayOf(firstChargeAt),
     ...clock(p),
     firstChargeAt,
+    firstChargeAsked: a.firstChargeAt,
     callbacks,
     context: a.context,
     now,

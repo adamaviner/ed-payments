@@ -310,6 +310,22 @@ describe('a schedule on a saved method', () => {
     expect(await calls('scheduleCharged')).toHaveLength(1)
   })
 
+  test('one live schedule per thing: a repeat start matches only with the same first charge time, and one left out is now whenever the repeat comes', async () => {
+    const { saved, start } = setup()
+    const pm = await saved()
+    const march = at('2030-03-01T15:00:00Z')
+    const later = await start(pm, { firstChargeAt: march, gift: 'g1' })
+    vi.setSystemTime(at('2030-01-01T12:01:00Z'))
+    expect(await start(pm, { firstChargeAt: march, gift: 'g1' })).toEqual(later)
+    const refused = 'This already has a schedule. Change or cancel that one instead.'
+    await expect(start(pm, { firstChargeAt: at('2030-04-01T15:00:00Z'), gift: 'g1' })).rejects.toThrow(refused)
+    await expect(start(pm, { gift: 'g1' })).rejects.toThrow(refused)
+    const now = await start(pm, { gift: 'g2' })
+    vi.setSystemTime(at('2030-01-01T12:02:00Z'))
+    expect(await start(pm, { gift: 'g2' })).toEqual(now)
+    await expect(start(pm, { firstChargeAt: march, gift: 'g2' })).rejects.toThrow(refused)
+  })
+
   test('one live schedule per thing: a schedule on a saved method refuses a first-payment start for the same thing until it is cancelled', async () => {
     const { t, saved, start, charges } = setup()
     const pm = await saved()

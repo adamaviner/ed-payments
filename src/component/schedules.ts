@@ -35,12 +35,14 @@ export const create = mutation({
     hourUTC: v.number(),
     retryDays: v.array(v.number()),
     firstChargeAt: v.number(),
+    /** The first charge time the app gave, as it gave it (firstChargeAt is it or now): a repeat start must give the same. */
+    firstChargeAsked: v.optional(v.number()),
     callbacks: scheduleCallbacks,
     context: v.optional(v.any()),
     now: v.number(),
   },
   returns: v.object({ id: v.string(), created: v.boolean(), lastCheckoutId: v.union(v.string(), v.null()) }),
-  handler: async (ctx, { now, firstChargeAt, ...a }) => {
+  handler: async (ctx, { now, firstChargeAt, firstChargeAsked, ...a }) => {
     if (!Number.isInteger(a.amountCents) || a.amountCents < 1) throw new ConvexError('A schedule needs an amount of at least one cent.')
     if (!isAnchorDay(a.anchorDay)) throw new ConvexError('A schedule’s day of the month must be 1 to 28.')
     if (!Number.isInteger(a.hourUTC) || a.hourUTC < 0 || a.hourUTC > 23) throw new ConvexError('A schedule’s hour must be 0 to 23 (UTC).')
@@ -50,7 +52,7 @@ export const create = mutation({
     // refused by checkouts.createForRef instead, which also counts the thing's checkouts.
     const live = a.paymentMethodId ? await scheduleForThing(ctx, a) : null
     if (live) {
-      if (!sameSchedule(live, a)) throw new ConvexError('This already has a schedule. Change or cancel that one instead.')
+      if (!sameSchedule(live, { ...a, firstChargeAsked: laterThan(firstChargeAsked, live.createdAt) })) throw new ConvexError('This already has a schedule. Change or cancel that one instead.')
       return { id: live._id, created: false, lastCheckoutId: live.lastCheckoutId ?? null }
     }
     // One payment per thing, as createForRef decides it: a started payment paid or on its way refuses; an open one isn't
@@ -63,6 +65,7 @@ export const create = mutation({
     const at = Math.max(firstChargeAt, now)
     const id = await ctx.db.insert('schedules', {
       ...a,
+      firstChargeAsked: laterThan(firstChargeAsked, now),
       interval: 'month',
       status: a.paymentMethodId ? 'active' : 'starting',
       nextChargeAt: at,
@@ -77,6 +80,12 @@ export const create = mutation({
   },
 })
 
+/**
+ * A first charge time the app gave, kept only when later than the start: one at or before it is "now", the same as none, so
+ * a repeat start that leaves it out (or gave the time it started) matches whenever it comes, and a later one must be the same.
+ */
+const laterThan = (asked: number | undefined, start: number) => (asked !== undefined && asked > start ? asked : undefined)
+
 /** The same schedule asked for again (a double submit, a retried action): every field the app gave matches, as a reused charge key's must. */
 const sameSchedule = (
   s: Doc<'schedules'>,
@@ -87,6 +96,7 @@ const sameSchedule = (
   s.paymentMethodId === a.paymentMethodId &&
   s.amountCents === a.amountCents &&
   s.anchorDay === a.anchorDay &&
+  s.firstChargeAsked === a.firstChargeAsked &&
   s.description === a.description &&
   s.processor === a.processor &&
   s.method === a.method &&

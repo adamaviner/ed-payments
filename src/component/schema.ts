@@ -205,6 +205,8 @@ export default defineSchema({
     /** Day of the month it is charged (1-28), at hourUTC. */
     anchorDay: v.number(),
     hourUTC: v.number(),
+    /** The first charge time startSchedule was given when it was later than the start (none: charged at the start), so a repeat start can be compared. */
+    firstChargeAsked: v.optional(v.number()),
     status: scheduleStatus,
     /** When the worker next acts on it: the period's charge, a retry, or the end of a pause. */
     nextChargeAt: v.number(),

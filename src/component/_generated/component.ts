@@ -1817,6 +1817,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           context?: any;
           description: string;
+          firstChargeAsked?: number;
           firstChargeAt: number;
           hourUTC: number;
           method: "card" | "ach" | "paypal";
