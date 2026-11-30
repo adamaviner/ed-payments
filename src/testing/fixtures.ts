@@ -44,6 +44,7 @@ import sPaymentIntent from './fixtures/stripe/payment-intent.json' with { type: 
 import sRefund from './fixtures/stripe/refund.json' with { type: 'json' }
 import sErrorMissing from './fixtures/stripe/error-resource-missing.json' with { type: 'json' }
 import sErrorExpire from './fixtures/stripe/error-expire-not-open.json' with { type: 'json' }
+import sErrorOtherCustomer from './fixtures/stripe/error-method-other-customer.json' with { type: 'json' }
 import pApproved from './fixtures/paypal/CHECKOUT.ORDER.APPROVED.json' with { type: 'json' }
 import pCompleted from './fixtures/paypal/PAYMENT.CAPTURE.COMPLETED.json' with { type: 'json' }
 import pCompletedForeign from './fixtures/paypal/PAYMENT.CAPTURE.COMPLETED-foreign.json' with { type: 'json' }
@@ -61,6 +62,7 @@ import pErrorNotApproved from './fixtures/paypal/error-order-not-approved.json' 
 import pErrorAlreadyCaptured from './fixtures/paypal/error-order-already-captured.json' with { type: 'json' }
 import pSearchNotAuthorized from './fixtures/paypal/transaction-search-not-authorized.json' with { type: 'json' }
 import pVerifyFailure from './fixtures/paypal/verify-failure.json' with { type: 'json' }
+import pErrorVerifyWebhookId from './fixtures/paypal/error-verify-webhook-id.json' with { type: 'json' }
 import pVaultSetupCard from './fixtures/paypal/vault-setup-token-card.json' with { type: 'json' }
 import pVaultSetupPaypal from './fixtures/paypal/vault-setup-token-paypal.json' with { type: 'json' }
 import pVaultPaymentToken from './fixtures/paypal/vault-payment-token-card.json' with { type: 'json' }
@@ -106,6 +108,7 @@ export const stripeObjectFixtures = {
   refund: sRefund,
   errorResourceMissing: sErrorMissing,
   errorExpireNotOpen: sErrorExpire,
+  errorMethodOtherCustomer: sErrorOtherCustomer,
   customer: sCustomer,
   paymentMethodCard: sPmCard,
   paymentMethodBank: sPmBank,
@@ -149,6 +152,7 @@ export const paypalObjectFixtures = {
   errorOrderAlreadyCaptured: pErrorAlreadyCaptured,
   transactionSearchNotAuthorized: pSearchNotAuthorized,
   verifyFailure: pVerifyFailure,
+  errorVerifyWebhookId: pErrorVerifyWebhookId,
   vaultSetupTokenCard: pVaultSetupCard,
   vaultSetupTokenPaypal: pVaultSetupPaypal,
   vaultPaymentTokenCard: pVaultPaymentToken,

@@ -1,0 +1,9 @@
+{
+  "_source": "Stripe test mode, API 2026-10-28.endive, captured 2026-11-30 (400): an off-session confirm of customer B with customer A's PaymentMethod",
+  "error": {
+    "message": "The PaymentMethod pm_1UhXf4L4sVH3OBLn7yxUAxcO does not belong to the Customer you supplied cus_VizeC13EHobVfW. Please use this PaymentMethod with the Customer that it belongs to instead.",
+    "param": "payment_method",
+    "request_log_url": "https://dashboard.stripe.com/acct_TEST/test/workbench/logs?object=req_qQuQuswodumGb4",
+    "type": "invalid_request_error"
+  }
+}

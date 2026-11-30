@@ -143,6 +143,15 @@ describe('saved methods and PaymentIntents', () => {
       paymentIntent: { status: 'requires_payment_method' },
     })
     expect(await failure(charge(await attach('pm_card_authenticationRequired'), 'auth'))).toMatchObject({ status: 402, code: 'authentication_required', declined: true })
+    const other = await stripe.createCustomer(keys, { app: 'sandbox', owner: `user:${run}-other`, email: 'other@example.org' }, { ...o, idempotencyKey: `sb-cust-${run}-other` })
+    const anothers = await failure(
+      stripe.createPaymentIntent(
+        keys,
+        { app: 'sandbox', checkoutId: 'anothers', amountCents: 2500, customer: other.id, description: 'Sandbox', offSession: true, paymentMethod: card },
+        { ...o, idempotencyKey: `sb-${run}-anothers` },
+      ),
+    )
+    expect(anothers).toEqual({ status: 400, type: 'invalid_request_error', code: undefined, declined: false, paymentIntent: undefined })
     const bank = await charge(await attach('pm_usBankAccount_success'), 'bank')
     expect(intentState(bank)).toBe('processing')
     expect(keyDiff(bank, fixture(stripeObjectFixtures.paymentIntentOffSessionBank))).toEqual([])
