@@ -16,7 +16,9 @@ export {
   type OnPagePaymentClassNames,
   type OnPagePaymentProps,
   type OnPagePaymentTab,
+  type OnPageQuote,
   type OnPageStartArgs,
+  type QuotedWords,
   type RetryOnPagePaymentProps,
   type RetryStarted,
 } from './onPagePayment.js'
@@ -50,5 +52,5 @@ export {
 } from './stripe.js'
 export { usePageTheme, type PageColors, type PageTheme } from './theme.js'
 export { parseRefundAmount, refundableCents, type RefundAmount } from './refundAmount.js'
-export { errorMessage } from './errors.js'
+export { adminMessage, errorMessage, payerMessage } from './errors.js'
 export type { CheckoutSummary, CompleteReturnRef, OpenRefund, PaymentIssue, PaymentRef, PaymentsAdminApi, PaymentsAuth, PaymentsPublicApi, PaypalHistoryLine, PaypalHistoryRef } from './types.js'

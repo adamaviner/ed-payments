@@ -5,7 +5,7 @@
 // 2026-11-16). That version removed `payment_method_types` from Checkout Sessions, so the method is
 // chosen with `allowed_payment_method_types`, which only offers methods enabled in the Dashboard.
 import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES, type SavedMethodType } from './savedMethods.js'
-import { ProcessorError, type Fetch, type Method } from './types.js'
+import { ProcessorError, processorTimeout, type Fetch, type Method } from './types.js'
 import { refundKey } from './keys.js'
 
 export * from './savedMethods.js'
@@ -58,11 +58,12 @@ export async function stripeCall<T>(keys: Pick<StripeKeys, 'secretKey'>, method:
   }
   let res: Response
   try {
-    res = await o.fetch(url, { method, headers, body })
+    res = await o.fetch(url, { method, headers, body, signal: processorTimeout() })
   } catch (err) {
     throw new ProcessorError('stripe', 0, `Stripe couldn’t be reached: ${err instanceof Error ? err.message : String(err)}`)
   }
   const json: unknown = await res.json().catch(() => null)
+  if (res.ok && (json === null || typeof json !== 'object')) throw new ProcessorError('stripe', 0, `Stripe answered ${res.status} with something that isn’t its JSON.`)
   if (!res.ok) {
     const error = (json as { error?: StripeErrorBody } | null)?.error
     const pi = error?.payment_intent

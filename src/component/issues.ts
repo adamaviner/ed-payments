@@ -62,6 +62,29 @@ export const sync = mutation({
   },
 })
 
+const HOUR = 60 * 60_000
+
+/**
+ * A webhook delivery refused (a bad signature, a stale time): opens a webhook_refused issue for the processor, at most one
+ * an hour. While one is open nothing is written, so a flood of forged deliveries costs a read each, not a write.
+ */
+export const webhookRefused = mutation({
+  args: { processor, detail: v.string(), now: v.number() },
+  returns: v.boolean(),
+  handler: async (ctx, { processor, detail, now }) => {
+    const key = `webhook:${processor}`
+    const byKey = () => ctx.db.query('issues').withIndex('by_key_kind', (q) => q.eq('key', key).eq('kind', 'webhook_refused'))
+    const open = await ctx.db
+      .query('issues')
+      .withIndex('by_key_kind', (q) => q.eq('key', key).eq('kind', 'webhook_refused').eq('resolvedAt', undefined))
+      .first()
+    if (open) return false
+    const last = await byKey().order('desc').first()
+    if (last && last.openedAt > now - HOUR) return false
+    return await openIssue(ctx, { kind: 'webhook_refused', key, processor, detail, now })
+  },
+})
+
 /** Marks an issue resolved by hand. */
 export const resolve = mutation({
   args: { id: v.string(), now: v.number() },

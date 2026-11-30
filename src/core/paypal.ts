@@ -8,7 +8,7 @@
 // answers PAYER_ACTION_REQUIRED with a `payer-action` link, not `approve`; and `PayPal-Request-Id`
 // makes create, capture and refund safe to repeat.
 import { centsToDecimal, decimalToCents } from './money.js'
-import { ProcessorError, type Fetch } from './types.js'
+import { ProcessorError, processorTimeout, type Fetch } from './types.js'
 
 export const PAYPAL_SANDBOX_API = 'https://api-m.sandbox.paypal.com'
 export const PAYPAL_LIVE_API = 'https://api-m.paypal.com'
@@ -99,11 +99,13 @@ export async function paypalToken(keys: Pick<PaypalKeys, 'clientId' | 'clientSec
       method: 'POST',
       headers: { Authorization: `Basic ${btoa(`${keys.clientId}:${keys.clientSecret}`)}`, 'Content-Type': 'application/x-www-form-urlencoded' },
       body: 'grant_type=client_credentials',
+      signal: processorTimeout(),
     })
   } catch (err) {
     throw new ProcessorError('paypal', 0, `PayPal couldn’t be reached: ${err instanceof Error ? err.message : String(err)}`)
   }
   const json = (await res.json().catch(() => null)) as { access_token?: string; expires_in?: number; error_description?: string } | null
+  if (res.ok && (json === null || typeof json !== 'object')) throw new ProcessorError('paypal', 0, `PayPal answered ${res.status} to the sign-in with something that isn’t its JSON.`)
   if (!res.ok || !json?.access_token) throw new ProcessorError('paypal', res.status, `PayPal refused the sign-in: ${json?.error_description ?? res.status}`)
   return { token: json.access_token, expiresAt: now + (json.expires_in ?? 300) * 1000 }
 }
@@ -122,7 +124,7 @@ export async function paypalCall<T>(
   if (o.representation) headers.Prefer = 'return=representation'
   let res: Response
   try {
-    res = await o.fetch(`${apiBase}${path}`, { method, headers, body: o.rawBody ?? (body === undefined ? undefined : JSON.stringify(body)) })
+    res = await o.fetch(`${apiBase}${path}`, { method, headers, body: o.rawBody ?? (body === undefined ? undefined : JSON.stringify(body)), signal: processorTimeout() })
   } catch (err) {
     throw new ProcessorError('paypal', 0, `PayPal couldn’t be reached: ${err instanceof Error ? err.message : String(err)}`)
   }
@@ -131,7 +133,8 @@ export async function paypalCall<T>(
   try {
     json = text ? JSON.parse(text) : null
   } catch {
-    json = null
+    // A 2xx that isn't JSON (a proxy's page) mustn't be taken for an answer; an empty one (204) is null.
+    if (res.ok) throw new ProcessorError('paypal', 0, `PayPal answered ${res.status} with something that isn’t its JSON.`)
   }
   if (!res.ok) {
     const e = json as { name?: string; message?: string; details?: { issue?: string; description?: string }[] } | null
@@ -479,6 +482,15 @@ export async function getOrderOrNull(c: Call, id: string): Promise<PaypalOrder |
 }
 
 /** The capture of a captured order (the first unit's first capture). */
+/**
+ * A capture from a webhook (PAYMENT.CAPTURE.*) as the order the settle path reads: its order id and the capture alone. The
+ * event doesn't say how the order stands, so it is COMPLETED only when the capture completed; a pending or declined
+ * capture is an APPROVED order (the payer approved, no money taken yet), never a completed one.
+ */
+export function captureEventOrder(capture: PaypalCapture, orderId: string): PaypalOrder {
+  return { id: orderId, status: capture.status === 'COMPLETED' ? 'COMPLETED' : 'APPROVED', purchase_units: [{ payments: { captures: [capture] } }] }
+}
+
 export function orderCapture(order: PaypalOrder): PaypalCapture | null {
   return order.purchase_units?.[0]?.payments?.captures?.[0] ?? null
 }

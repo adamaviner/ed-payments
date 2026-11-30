@@ -128,7 +128,7 @@ The browser side of the payment paths, for an app's React code, over the functio
 - saving a method to charge later: `PaypalCardFields`, `PaypalSaveButton`, `StripeSaveMethod`, and
   `useStripeSetupReturn` for a save that needed a redirect;
 - the return page: `checkoutReturnToken` and `useCheckoutReturn`;
-- Admin → Payments: `PaymentsAdminPage`, with `parseRefundAmount`, `refundableCents` and `errorMessage`.
+- Admin → Payments: `PaymentsAdminPage`, with `parseRefundAmount`, `refundableCents` and `adminMessage`.
 
 Its `react` peer
 dependency is optional, so an app with no React (or its own pages) needs nothing more. It brings its
@@ -245,7 +245,13 @@ component, built from the pieces below. The app gives the tabs it allows and the
 
 - **Tabs** for the methods in `tabs` (`'card' | 'ach' | 'paypal'`), in that order, each with the app's `label`,
   `submitLabel`, `note` and a `hint` shown in the tab (e.g. "Save $0.53 with bank"). A tab whose processor has no key
-  (`stripePublishableKey`, `paypalClientId`) isn't shown. `method` / `onMethodChange` let the app keep the tab.
+  (`stripePublishableKey`, `paypalClientId`) isn't shown. `method` / `onMethodChange` let the app keep the tab. While a
+  press is under way (Stripe's, PayPal's card fields', or a PayPal capture, when PayPal's button says "Paying…" and takes no
+  other press) the tabs are held, so the press stays the tab pressed.
+- **The amount the payer reads:** `submitLabel` and `hint` may be functions of the tab's quote,
+  `(q: OnPageQuote) => ReactNode` with `q = { totalCents, feeCents, processor }`, fed from the same total the press sends
+  as `shown`, so the button can't say another amount than the one charged (a `hint` function shows once the rates have
+  come). Plain strings still work.
 - **The card fields** are the processor `quote({ amountCents, method: 'card', coverFee }, fees, { cardProcessors })` gives
   with the server's own inputs (`quoteInputs`: the rates given to `definePayments` and the processors with keys), so the
   page and `payments.quote` work from one copy of the rates. The fields show once those have come (one query, followed
@@ -278,8 +284,8 @@ const theme = usePageTheme(COLORS)
   paypalClientId={PAYPAL_CLIENT_ID}
   completeReturn={api.payments.completeReturn}
   tabs={[
-    { method: 'card', label: 'Card', submitLabel: `Give ${dollars(total)}` },
-    { method: 'ach', label: 'Bank', submitLabel: `Give ${dollars(bankTotal)}`, hint: `Save ${dollars(saving)}` },
+    { method: 'card', label: 'Card', submitLabel: ({ totalCents }) => `Give ${dollars(totalCents)}` },
+    { method: 'ach', label: 'Bank', submitLabel: ({ totalCents }) => `Give ${dollars(totalCents)}`, hint: `Save ${dollars(saving)}` },
     { method: 'paypal', label: 'PayPal', submitLabel: 'PayPal' },
   ]}
   amountCents={amountCents}
@@ -305,7 +311,11 @@ Payment Element checks the fields first (`elements.submit()`), then confirms the
 way), the payer goes to `onPage.returnUrl` (Stripe's with `?payment_intent=` added, as after a redirect), whose page
 shows the outcome with `checkoutReturnToken` and `useCheckoutReturn`.
 
-A decline, or the app's `start` refusing, is said under the fields, and the next press calls `start` again. The
+A decline, or the app's `start` refusing, is said under the fields, and the next press calls `start` again. Only a
+Stripe error that is the payer's to fix (`card_error`, `validation_error`) keeps them on the form; any other confirm error
+(a lost connection, an intent already paid) may have reached Stripe, so the payer goes to the return page, which asks the
+server how it stands. With no amount yet (0) the form says it waits for one and is never "slow". The press uses the
+`start` it had when pressed. `onBusy(busy)` says when a press is under way. The
 component doesn't keep the checkout: the app's `start` remembers the `checkoutId` its last call returned and passes
 it as `replaces`, and the library returns that checkout again while the amount, processor, method and schedule are
 unchanged, or cancels it and starts afresh.
@@ -424,7 +434,9 @@ the capture has started, anything else (an error, no answer) also goes to `retur
 how it stands, because a capture whose answer was lost may have taken the money.
 
 Also exported: `parseRefundAmount(text, leftCents)`, `refundableCents(checkout, openRefunds)`,
-`errorMessage(err)`, and the types (`PaymentsAdminApi`, `CompleteReturnRef`, `OpenRefund`,
+`adminMessage(err)` (an error as an admin may read it: the server's own sentence), `payerMessage(err, fallback)` (what the
+payment components show a payer: only a `ConvexError`'s words, anything else the fallback, so throw `ConvexError` for a
+refusal the payer should read), and the types (`PaymentsAdminApi`, `CompleteReturnRef`, `OpenRefund`,
 `CheckoutSummary`, `PaymentIssue`, `CheckoutReturn`, `RefundQuestion`). For a badge, query `api.paymentsAdmin.openCount`.
 
 ### Page colours for the payment fields
@@ -672,10 +684,13 @@ MERCHANT`). `savePaypalMethod` turns the approved token into a payment token and
   `retryWithPaypal`, the return page and `cancelCheckout`. Per key, per window: the `limitKey` the host
   passes (each of those takes one), else the signed-in user, else the payer's email (the owner, for the
   saved-method lists and checks; the token on the return page); and for everyone together per minute.
-  Listing and checking saved methods allow four times as many. A PayPal webhook whose
-  `paypal-transmission-time` is more than ten minutes from now is refused (400) before PayPal is asked
-  to verify it. Defaults 5 per 10 minutes and 30 a minute (the return page four times
-  that); `limits` in `definePayments`.
+  Listing and checking saved methods allow four times as many. Defaults 5 per 10 minutes and 30 a minute (the
+  return page four times that); `limits` in `definePayments`.
+- **Refused webhooks** (400): a bad signature (Stripe's, or PayPal's verification), or a PayPal
+  `paypal-transmission-time` more than 3 days from now (PayPal's retry span), checked before PayPal is asked. Each is
+  logged, and a `webhook_refused` issue opens for the processor (at most one an hour), since a wrong
+  `STRIPE_WEBHOOK_SECRET` or `PAYPAL_WEBHOOK_ID` refuses every delivery. A replay inside the window is stopped by the
+  event-id record.
 - **Keys** come from `fromEnv`. `PAYMENTS_MODE=live` marks the production deployment: there every set-up
   problem (a test key, the sandbox, a missing webhook secret or id) stops the push with the reason;
   elsewhere live keys or PayPal's live API are refused and the rest is only logged. Keys in the wrong
@@ -934,6 +949,24 @@ the webhooks registered on the live deployment:
     decline, pay on the retry page with PayPal's buttons.
 
 ## Upgrade notes
+
+### Unreleased
+
+- **Payer-facing errors** (React): the payment components show a payer only a `ConvexError`'s words (its string, or its
+  data's `message`); any other error shows the component's own sentence and goes to `console.warn`. In production Convex
+  hides a plain `Error`'s message anyway, so a refusal the payer should read (in `start`, `onSaved`, `createSetupToken`)
+  must be a `ConvexError`. `errorMessage` is renamed `adminMessage` (the old name stays for now); `payerMessage` is new.
+- **Refused webhooks** are logged and open a `webhook_refused` issue (a new issue kind; at most one an hour per processor).
+  A PayPal delivery's transmission time may now be up to 3 days old (was 10 minutes), so PayPal's retries get through.
+  The fake PayPal checks the webhook id (`fakePaypal({ webhookId })`, default `WH-FAKE`) and the event against what it signed.
+- **`OnPagePayment`:** `submitLabel` and `hint` may be functions of the tab's quote (`{ totalCents, feeCents, processor }`),
+  the same total the press sends as `shown`; derive the button's amount from it instead of the app's own sum. The tabs are
+  held while a press is under way, and PayPal's button takes no press ("Paying…") while its capture is under way.
+- **Stripe's on-page form** keeps the payer on the form only for `card_error` / `validation_error`; any other confirm error
+  goes to the return page (which asks how it stands) instead of reading as a decline. With no amount it says so rather than
+  loading for ever. `StripeOnPagePayment`, `PaypalOnPagePayment` and `StripeRetryPayment` take `onBusy`, and their
+  `submitLabel` is any `ReactNode`.
+- **`PaypalSaveButton`** calls `onSaved` once at a time, and once it succeeded a press starts nothing more.
 
 ### v0.11.0
 

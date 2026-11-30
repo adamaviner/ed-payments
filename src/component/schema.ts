@@ -82,6 +82,7 @@ export const issueKind = v.union(
   v.literal('callback_failed'),
   v.literal('charge_unknown'),
   v.literal('schedule_error'),
+  v.literal('webhook_refused'),
 )
 
 export default defineSchema({

@@ -5,6 +5,7 @@ import {
   ProcessorError,
   STRIPE_API_VERSION,
   approveUrl,
+  captureEventOrder,
   captureFee,
   captureOrderId,
   centsToDecimal,
@@ -19,6 +20,7 @@ import {
   parseStripeEvent,
   parseTag,
   paypal,
+  paypalCall,
   paypalToken,
   refundCaptureId,
   searchActivity,
@@ -172,6 +174,24 @@ describe('Stripe requests', () => {
     expect(err).toMatchObject({ status: 0, retryable: true })
   })
 
+  test('a 2xx answer that isn’t JSON is a retryable ProcessorError, not null taken for the object', async () => {
+    const html = recorder(() => new Response('<html>502 Bad Gateway</html>', { status: 200, headers: { 'content-type': 'text/html' } }))
+    const err = await stripe.retrieveRefund({ secretKey: 'k' }, 're_1', { fetch: html.fetch }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ProcessorError)
+    expect(err).toMatchObject({ processor: 'stripe', status: 0, retryable: true })
+  })
+
+  test('every call gives up after 30 seconds (an abort signal), as a retryable ProcessorError', async () => {
+    const signals: (AbortSignal | null | undefined)[] = []
+    const hang = async (_input: string, init?: RequestInit) => {
+      signals.push(init?.signal)
+      throw new DOMException('The operation timed out.', 'TimeoutError')
+    }
+    const err = await stripe.retrieveRefund({ secretKey: 'k' }, 're_1', { fetch: hang }).catch((e: unknown) => e)
+    expect(signals[0]).toBeInstanceOf(AbortSignal)
+    expect(err).toMatchObject({ processor: 'stripe', status: 0, retryable: true })
+  })
+
   test('refunds are tagged and keyed by the refund id', async () => {
     const r = recorder(() => Response.json(fixture(stripeObjectFixtures.refund)))
     await stripe.createRefund({ secretKey: 'k' }, { paymentIntent: 'pi_1', amountCents: 500, app: 'market', refundId: 'r1' }, { fetch: r.fetch })
@@ -273,6 +293,15 @@ describe('PayPal', () => {
     }
   })
 
+  test('a capture event as an order says COMPLETED only for a completed capture; a pending or declined one isn’t a completed order', () => {
+    const completed = paypalEvent('PAYMENT.CAPTURE.COMPLETED').resource as unknown as PaypalCapture
+    for (const status of ['COMPLETED', 'PENDING', 'DECLINED'] as const) {
+      const order = captureEventOrder({ ...completed, status }, 'O1')
+      expect(order).toMatchObject({ id: 'O1', status: status === 'COMPLETED' ? 'COMPLETED' : 'APPROVED' })
+      expect(orderCapture(order)).toMatchObject({ id: completed.id, status })
+    }
+  })
+
   test('a captured order gives its capture, amount, fee and order id', () => {
     const order = fixture(paypalObjectFixtures.orderCaptured) as unknown as PaypalOrder
     const capture = orderCapture(order)
@@ -282,6 +311,23 @@ describe('PayPal', () => {
     expect(captureOrderId(completed)).toBe('28U14622MW998902M')
     expect(captureFee(completed)).toBe(84)
     expect(refundCaptureId(paypalEvent('PAYMENT.CAPTURE.REFUNDED').resource as unknown as PaypalRefund)).toBe('27C890397M291943E')
+  })
+
+  test('a 2xx answer that isn’t JSON is a retryable ProcessorError; an empty one (204) is null; every call carries an abort signal', async () => {
+    const signals: (AbortSignal | null | undefined)[] = []
+    const answering = (res: () => Response) => async (_input: string, init?: RequestInit) => {
+      signals.push(init?.signal)
+      return res()
+    }
+    const html = answering(() => new Response('<html>502 Bad Gateway</html>', { status: 200 }))
+    const err = await paypal.captureOrder(call(html), 'O1', 'capture-k1').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ProcessorError)
+    expect(err).toMatchObject({ processor: 'paypal', status: 0, retryable: true })
+    const token = await paypalToken({ clientId: 'id', clientSecret: 's', apiBase: 'https://api-m.sandbox.paypal.com' }, 0, { fetch: html }).catch((e: unknown) => e)
+    expect(token).toMatchObject({ processor: 'paypal', status: 0, retryable: true })
+    expect(await paypalCall('https://api-m.sandbox.paypal.com', 'A', 'DELETE', '/v3/vault/payment-tokens/T1', undefined, { fetch: answering(() => new Response(null, { status: 204 })) })).toBeNull()
+    expect(signals).toHaveLength(3)
+    for (const s of signals) expect(s).toBeInstanceOf(AbortSignal)
   })
 
   test('tokens: client credentials in, expiry out; a refusal is an error', async () => {

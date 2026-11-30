@@ -102,6 +102,34 @@ describe('Stripe checkouts', () => {
     expect((await status(checkoutId)).status).toBe('pending')
   })
 
+  test('a refused delivery is logged and opens one webhook_refused issue, at most one an hour, so a wrong secret never fails silently', async () => {
+    const { t, post, stripeCheckout, issues, later } = setup()
+    const { sessionId } = await stripeCheckout()
+    const forged = { ...(await stripe.pay(sessionId)), headers: { 'stripe-signature': 't=1,v1=00' } }
+    expect((await post('/stripe/webhook', forged)).status).toBe(400)
+    expect((await post('/stripe/webhook', forged)).status).toBe(400)
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/Stripe webhook refused: bad signature/))
+    const refused = (await issues()).filter((i) => i.kind === 'webhook_refused')
+    expect(refused).toMatchObject([{ processor: 'stripe', key: 'webhook:stripe', detail: expect.stringMatching(/STRIPE_WEBHOOK_SECRET/) }])
+    await t.run(async (ctx) => await ctx.runMutation(app.components.payments.issues.resolve, { id: refused[0].id, now: Date.now() }))
+    later(30 * MIN)
+    await post('/stripe/webhook', forged)
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toHaveLength(1)
+    later(31 * MIN)
+    await post('/stripe/webhook', forged)
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toHaveLength(2)
+  })
+
+  test('an event in another API version than the library reads is handled, and noted once at run time', async () => {
+    const { post, stripeCheckout } = setup()
+    const { sessionId } = await stripeCheckout()
+    const event = JSON.parse((await stripe.pay(sessionId)).body as string) as { api_version: string; id: string }
+    const old = await stripe.webhook({ ...event, api_version: '2020-08-27' } as unknown as Parameters<typeof stripe.webhook>[0])
+    expect(await post('/stripe/webhook', old)).toEqual({ status: 200, text: 'handled' })
+    await post('/stripe/webhook', await stripe.webhook({ ...event, id: 'evt_again', api_version: '2020-08-27' } as unknown as Parameters<typeof stripe.webhook>[0]))
+    expect(vi.mocked(console.warn).mock.calls.filter(([m]) => typeof m === 'string' && m.includes('API version 2020-08-27'))).toHaveLength(1)
+  })
+
   test('fix c: a session not tagged for this app, or one it doesn’t know, is answered 200 and passed on, never retried', async () => {
     const { post, calls } = setup()
     expect(await post('/stripe/webhook', await stripe.event('checkout.session.completed-foreign'))).toEqual({ status: 200, text: 'foreign' })
@@ -356,6 +384,32 @@ describe('PayPal checkouts', () => {
     const hook = pp.approve(orderId, { eventId: 'WH-ONCE' })
     expect((await post('/paypal/webhook', hook)).text).toBe('handled')
     expect((await post('/paypal/webhook', hook)).text).toBe('Already handled')
+  })
+
+  test('PayPal verifies the event as delivered: a body changed after signing, or another webhook id, is refused and raises a webhook_refused issue', async () => {
+    const { post, paypalCheckout, issues, status } = setup()
+    const { checkoutId, orderId } = await paypalCheckout()
+    const hook = pp.approve(orderId)
+    const changed = { ...hook, body: (hook.body as string).replace(orderId, 'FAKEORDER-OTHER') }
+    expect((await post('/paypal/webhook', changed)).status).toBe(400)
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/PayPal webhook refused: bad signature/))
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toMatchObject([{ processor: 'paypal', key: 'webhook:paypal', detail: expect.stringMatching(/PAYPAL_WEBHOOK_ID/) }])
+    const other = fakePaypal({ webhookId: 'WH-ANOTHER' })
+    vi.stubGlobal('fetch', fakeStripe({ fallback: other.fetch }).fetch)
+    const elsewhere = await paypalCheckout({ refId: 'other' })
+    expect((await post('/paypal/webhook', other.approve(elsewhere.orderId))).status).toBe(400)
+    vi.stubGlobal('fetch', stripe.fetch)
+    expect(await post('/paypal/webhook', hook)).toEqual({ status: 200, text: 'handled' })
+    expect((await status(checkoutId)).status).toBe('paid')
+  })
+
+  test('PayPal’s transmission time may be up to 3 days old (its retries), not older', async () => {
+    const { post, paypalCheckout, issues } = setup()
+    const a = await paypalCheckout({ refId: 'a' })
+    const b = await paypalCheckout({ refId: 'b' })
+    expect(await post('/paypal/webhook', pp.approve(a.orderId, { at: Date.now() - 2 * 24 * 60 * MIN }))).toEqual({ status: 200, text: 'handled' })
+    expect(await post('/paypal/webhook', pp.approve(b.orderId, { at: Date.now() - 4 * 24 * 60 * MIN }))).toEqual({ status: 400, text: 'Stale or missing transmission time' })
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toMatchObject([{ processor: 'paypal', detail: expect.stringMatching(/transmission time/) }])
   })
 
   test('an order approved after its checkout was given up is not captured', async () => {

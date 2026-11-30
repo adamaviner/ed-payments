@@ -6,14 +6,15 @@
 //
 // The SDK is loaded under its own namespace (window.paypalVault), so it never replaces the checkout
 // buttons' SDK (window.paypal, loaded with intent=capture) on a page that shows both.
-import { type RefObject, useEffect, useRef, useState } from 'react'
-import { loadScript, useReportLoad, useSlow, type Load } from './embedded.js'
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { loadScript, useReportBusy, useReportLoad, useSlow, type Load } from './embedded.js'
 import { useAction } from 'convex/react'
+import { ConvexError } from 'convex/values'
 import type { EmbeddedPayment, OnPagePayment } from '../client/index.js'
-import { errorMessage } from './errors.js'
+import { payerMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import type { CompleteReturnRef } from './types.js'
-import { PaypalButton, type ButtonWords, type PaypalButtonsSdk } from './paypalButtons.js'
+import { captureOutcome, PaypalButton, type ButtonWords, type PaypalButtonsSdk } from './paypalButtons.js'
 import { WRONG_PROCESSOR } from './stripe.js'
 import { Button, cn, ErrorNote } from './ui.js'
 
@@ -143,7 +144,7 @@ function useCardFields<K>(inputs: K, make: (inputs: K) => Promise<CardFieldsInst
 const FRAME_SCHEME = { colorScheme: 'light' } as const
 
 /** The card form around PayPal's fields: loading and failure notes, the four boxes, the note, the error and the button. */
-function CardForm(props: { boxes: Boxes; load: Load; note?: string; error: string | null; label: string; disabled: boolean; onSubmit: () => void; className?: string }) {
+function CardForm(props: { boxes: Boxes; load: Load; note?: string; error: string | null; label: ReactNode; disabled: boolean; onSubmit: () => void; className?: string }) {
   const { load } = props
   const { name, cardNumber, expiry, cvv } = props.boxes
   const box = 'min-h-9 rounded-md border border-input'
@@ -236,11 +237,11 @@ export function PaypalCardFields({ clientId, createSetupToken, onSaved, submitLa
         // PayPal calls createVaultSetupToken, checks the card (a 3-D Secure window if the bank wants
         // one), then onApprove, which runs onSaved; a problem anywhere rejects here.
         await cf.submit()
-        if (saveError.current) setError(errorMessage(saveError.current, 'The card couldn’t be saved. Please try again.'))
+        if (saveError.current) setError(payerMessage(saveError.current, 'The card couldn’t be saved. Please try again.'))
       } catch (err) {
         // The app's words when it was the app; PayPal's codes mean nothing to a payer, so they go to the console.
         if (!saveError.current) console.warn('payments: PayPal card fields refused the card:', err)
-        setError(saveError.current ? errorMessage(saveError.current, CARD_REFUSED) : CARD_REFUSED)
+        setError(saveError.current ? payerMessage(saveError.current, CARD_REFUSED) : CARD_REFUSED)
       }
     })
 
@@ -257,8 +258,13 @@ export interface PaypalSaveButtonProps {
   className?: string
 }
 
-/** PayPal's button: the buyer logs in to PayPal and agrees to be charged later; then onSaved. */
+/**
+ * PayPal's button: the buyer logs in to PayPal and agrees to be charged later; then onSaved. onSaved runs once at a time,
+ * and once it has succeeded a press starts nothing more (a second save would place a second bid).
+ */
 export function PaypalSaveButton({ clientId, createSetupToken, onSaved, disabled, className }: PaypalSaveButtonProps) {
+  const saving = useRef(false)
+  const saved = useRef(false)
   return (
     <PaypalButton
       renderKey={clientId}
@@ -269,12 +275,18 @@ export function PaypalSaveButton({ clientId, createSetupToken, onSaved, disabled
       makes="setupToken"
       create={createSetupToken}
       approve={async (setupTokenId, _actions, say) => {
+        if (saving.current || saved.current) return
+        saving.current = true
         try {
           await onSaved(setupTokenId)
+          saved.current = true
         } catch (err) {
-          say(errorMessage(err, 'Your PayPal account couldn’t be saved. Please try again.'))
+          say(payerMessage(err, 'Your PayPal account couldn’t be saved. Please try again.'))
+        } finally {
+          saving.current = false
         }
       }}
+      refused={() => saving.current || saved.current}
       paypalOnly
       style={{ layout: 'horizontal', shape: 'rect', color: 'gold', label: 'paypal', tagline: 0 }}
       words={SAVE_WORDS}
@@ -360,8 +372,8 @@ function useCardPayment(a: {
         },
         onApprove: async ({ orderID }) => {
           outcome.current = 'capturing'
-          const r = await latest.current.capture({ processor: 'paypal', token: orderID })
-          outcome.current = r?.declined ? 'declined' : a.failedIsDecline && r?.status === 'failed' ? 'failed' : 'paid'
+          const o = await captureOutcome(latest.current.capture, orderID)
+          outcome.current = o === 'declined' ? 'declined' : o === 'failed' && a.failedIsDecline ? 'failed' : 'paid'
         },
         onError: (err) => console.error('payments: PayPal card fields:', err),
       }) ?? null
@@ -381,7 +393,7 @@ function useCardPayment(a: {
       } catch (err) {
         // Refused before any capture (a mistyped card, 3-D Secure failed, the app's start refused): nothing was charged.
         if (outcome.current === null) {
-          if (startError.current) return setError(errorMessage(startError.current, 'The payment couldn’t be started. Please try again.'))
+          if (startError.current) return setError(payerMessage(startError.current, 'The payment couldn’t be started. Please try again.'))
           console.warn('payments: PayPal card fields refused the card:', err)
           return setError(CARD_REFUSED)
         }
@@ -392,7 +404,7 @@ function useCardPayment(a: {
       // failed createOrder to onError and resolve submit, so no capture yet means nothing was paid.
       const order = paying.current as CardOrder | null
       if (outcome.current === null || !order) {
-        return setError(startError.current ? errorMessage(startError.current, 'The payment couldn’t be started. Please try again.') : CARD_REFUSED)
+        return setError(startError.current ? payerMessage(startError.current, 'The payment couldn’t be started. Please try again.') : CARD_REFUSED)
       }
       doneRef.current = true
       setDone(true)
@@ -428,7 +440,7 @@ export interface PaypalOnPagePaymentProps {
   /** The app's `completeReturn` (from payments.publicApi()): captures the payment (saving the card on a schedule's first payment). */
   completeReturn: CompleteReturnRef
   /** The button's words, e.g. "Give $25". */
-  submitLabel: string
+  submitLabel: ReactNode
   /** Goes to the order's return page once paid, or once it is unknown whether it was. Default: a full page load. */
   navigate?: (url: string) => void
   note?: string
@@ -437,6 +449,8 @@ export interface PaypalOnPagePaymentProps {
   style?: PaypalFieldStyle
   /** How PayPal's script and the fields are loading ('slow' or 'failed': offer the processor's own page, as OnPagePayment does). */
   onLoad?: (load: Load) => void
+  /** True while a press is under way (OnPagePayment holds its tabs then). */
+  onBusy?: (busy: boolean) => void
   className?: string
 }
 
@@ -447,13 +461,14 @@ export interface PaypalOnPagePaymentProps {
  * or the checkout failed (PayPal answers a declined card with a COMPLETED order that takes no other card); either
  * way the next press calls start again.
  */
-export function PaypalOnPagePayment({ clientId, start, completeReturn, submitLabel, navigate, note, disabled, style, onLoad, className }: PaypalOnPagePaymentProps) {
+export function PaypalOnPagePayment({ clientId, start, completeReturn, submitLabel, navigate, note, disabled, style, onLoad, onBusy, className }: PaypalOnPagePaymentProps) {
   const order = async (): Promise<CardOrder> => {
     const onPage = await start()
-    if (onPage.processor !== 'paypal' || onPage.clientId !== clientId) throw new Error(WRONG_PROCESSOR)
+    if (onPage.processor !== 'paypal' || onPage.clientId !== clientId) throw new ConvexError(WRONG_PROCESSOR)
     return { orderId: onPage.orderId, returnUrl: onPage.returnUrl }
   }
   const { boxes, load, error, busy, submit } = useCardPayment({ clientId, order, completeReturn, navigate, style, failedIsDecline: true })
   useReportLoad(load, onLoad)
+  useReportBusy(busy, onBusy)
   return <CardForm boxes={boxes} load={load} note={note} error={error} label={busy ? 'Paying…' : submitLabel} disabled={!!disabled || busy} onSubmit={() => void submit()} className={className} />
 }
