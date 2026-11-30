@@ -654,10 +654,13 @@ MERCHANT`). `savePaypalMethod` turns the approved token into a payment token and
   `retryWithPaypal`, the return page and `cancelCheckout`. Per key, per window: the `limitKey` the host
   passes (each of those takes one), else the signed-in user, else the payer's email (the owner, for the
   saved-method lists and checks; the token on the return page); and for everyone together per minute.
-  Listing and checking saved methods allow four times as many. A PayPal webhook whose
-  `paypal-transmission-time` is more than ten minutes from now is refused (400) before PayPal is asked
-  to verify it. Defaults 5 per 10 minutes and 30 a minute (the return page four times
-  that); `limits` in `definePayments`.
+  Listing and checking saved methods allow four times as many. Defaults 5 per 10 minutes and 30 a minute (the
+  return page four times that); `limits` in `definePayments`.
+- **Refused webhooks** (400): a bad signature (Stripe's, or PayPal's verification), or a PayPal
+  `paypal-transmission-time` more than 3 days from now (PayPal's retry span), checked before PayPal is asked. Each is
+  logged, and a `webhook_refused` issue opens for the processor (at most one an hour), since a wrong
+  `STRIPE_WEBHOOK_SECRET` or `PAYPAL_WEBHOOK_ID` refuses every delivery. A replay inside the window is stopped by the
+  event-id record.
 - **Keys** come from `fromEnv`. `PAYMENTS_MODE=live` marks the production deployment: there every set-up
   problem (a test key, the sandbox, a missing webhook secret or id) stops the push with the reason;
   elsewhere live keys or PayPal's live API are refused and the rest is only logged. Keys in the wrong
@@ -923,6 +926,9 @@ the webhooks registered on the live deployment:
   data's `message`); any other error shows the component's own sentence and goes to `console.warn`. In production Convex
   hides a plain `Error`'s message anyway, so a refusal the payer should read (in `start`, `onSaved`, `createSetupToken`)
   must be a `ConvexError`. `errorMessage` is renamed `adminMessage` (the old name stays for now); `payerMessage` is new.
+- **Refused webhooks** are logged and open a `webhook_refused` issue (a new issue kind; at most one an hour per processor).
+  A PayPal delivery's transmission time may now be up to 3 days old (was 10 minutes), so PayPal's retries get through.
+  The fake PayPal checks the webhook id (`fakePaypal({ webhookId })`, default `WH-FAKE`) and the event against what it signed.
 
 ### v0.11.0
 

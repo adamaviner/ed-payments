@@ -111,6 +111,7 @@ const ISSUES: Record<PaymentIssue['kind'], string> = {
   dispute: 'Dispute',
   callback_failed: 'The app couldn’t record it',
   charge_unknown: 'Charge with an unknown outcome',
+  webhook_refused: 'Webhook refused',
 }
 
 /** The app's notes on a refund, as "key: value" pairs. */

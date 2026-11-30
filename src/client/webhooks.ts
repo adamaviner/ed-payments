@@ -27,8 +27,32 @@ export type UnhandledStripeEvent = (ctx: RunActionCtx, event: StripeEvent) => Pr
 
 type Outcome = 'handled' | 'ignored' | 'foreign'
 
-/** How far a PayPal delivery's transmission time may be from now. */
-const PAYPAL_WEBHOOK_TOLERANCE_MS = 10 * 60_000
+/**
+ * How far a PayPal delivery's transmission time may be from now: PayPal's retry span (it retries a failed delivery for up to
+ * 3 days, https://developer.paypal.com/api/rest/webhooks/). The event-id record stops a replay inside it.
+ */
+const PAYPAL_WEBHOOK_TOLERANCE_MS = 3 * 24 * 60 * 60_000
+
+/** What to check when a processor's deliveries are refused: the secret the deployment verifies them with. */
+const REFUSED_HINT = {
+  stripe: 'If this keeps happening, STRIPE_WEBHOOK_SECRET on the deployment isn’t the endpoint’s signing secret (run npx ed-payments webhooks).',
+  paypal: 'If this keeps happening, PAYPAL_WEBHOOK_ID on the deployment isn’t the webhook PayPal sends to (run npx ed-payments webhooks).',
+} as const
+
+/**
+ * Refuses a delivery with 400 and says so where a person will see it: the log, and a webhook_refused issue (at most one an
+ * hour per processor). A wrong secret or webhook id refuses every delivery, losing payments, disputes and removed methods.
+ */
+async function refuse(p: Payments, ctx: RunActionCtx, processor: 'stripe' | 'paypal', why: string, answer: string): Promise<Response> {
+  const name = processor === 'stripe' ? 'Stripe' : 'PayPal'
+  console.error(`payments: ${name} webhook refused: ${why}`)
+  try {
+    await ctx.runMutation(p.component.issues.webhookRefused, { processor, detail: `${name} webhook refused: ${why}. ${REFUSED_HINT[processor]}`, now: Date.now() })
+  } catch (err) {
+    console.error(`payments: couldn’t record a refused ${name} webhook: ${errorText(err)}`)
+  }
+  return text(400, answer)
+}
 
 const text = (status: number, body: string) => new Response(body, { status })
 
@@ -50,7 +74,7 @@ export async function handleStripeWebhook(p: Payments, ctx: RunActionCtx, reques
   const keys = p.options.stripe?.()
   if (!keys?.secretKey || !keys.webhookSecret) return text(503, 'Stripe isn’t set up on this deployment')
   const body = await request.text()
-  if (!(await verifyStripeSignature(body, request.headers.get('stripe-signature'), keys.webhookSecret, Date.now()))) return text(400, 'Bad signature')
+  if (!(await verifyStripeSignature(body, request.headers.get('stripe-signature'), keys.webhookSecret, Date.now()))) return await refuse(p, ctx, 'stripe', 'bad signature', 'Bad signature')
   const event = parseStripeEvent(body)
   if (!event) return text(400, 'Not a Stripe event')
   return await once(p, ctx, 'stripe', event.id, event.type, async () => {
@@ -189,10 +213,11 @@ export async function handlePaypalWebhook(p: Payments, ctx: RunActionCtx, reques
   const body = await request.text()
   const event = parsePaypalEvent(body)
   if (!event) return text(400, 'Not a PayPal event')
-  // Checked here, before PayPal is asked: a replayed or made-up delivery costs nothing. PayPal sends
-  // each retry afresh, with its own time.
+  // Checked here, before PayPal is asked, so a delivery from long ago costs no call to PayPal.
   const sentAt = Date.parse(request.headers.get('paypal-transmission-time') ?? '')
-  if (!Number.isFinite(sentAt) || Math.abs(Date.now() - sentAt) > PAYPAL_WEBHOOK_TOLERANCE_MS) return text(400, 'Stale or missing transmission time')
+  if (!Number.isFinite(sentAt) || Math.abs(Date.now() - sentAt) > PAYPAL_WEBHOOK_TOLERANCE_MS) {
+    return await refuse(p, ctx, 'paypal', `stale or missing transmission time (${request.headers.get('paypal-transmission-time') ?? 'none'})`, 'Stale or missing transmission time')
+  }
   let verified: boolean
   try {
     verified = await p.withPaypal(ctx, (call) => verifyPaypalWebhook(keys, call.token, request.headers, body, { fetch: p.fetch }))
@@ -201,7 +226,7 @@ export async function handlePaypalWebhook(p: Payments, ctx: RunActionCtx, reques
     console.error(`payments: couldn’t verify PayPal event ${event.id}: ${errorText(err)}`)
     return text(500, 'Couldn’t verify; will be retried')
   }
-  if (!verified) return text(400, 'Bad signature')
+  if (!verified) return await refuse(p, ctx, 'paypal', 'bad signature', 'Bad signature')
   return await once(p, ctx, 'paypal', event.id, event.event_type, async () => await actOnPaypal(p, ctx, event))
 }
 

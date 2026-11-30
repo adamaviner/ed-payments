@@ -1,7 +1,7 @@
-import { ConvexError } from 'convex/values'
+import { ConvexError, type Value } from 'convex/values'
 
 /** A ConvexError's words: its data when a string, else its data's message; null when it has neither. */
-function convexWords(err: ConvexError<unknown>): string | null {
+function convexWords(err: ConvexError<Value>): string | null {
   const data = err.data as { message?: unknown } | string | null
   if (typeof data === 'string') return data
   return typeof data?.message === 'string' ? data.message : null

@@ -1212,7 +1212,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | "status_differs"
               | "dispute"
               | "callback_failed"
-              | "charge_unknown";
+              | "charge_unknown"
+              | "webhook_refused";
             openedAt: number;
             paymentRef: string | null;
             processor: "stripe" | "paypal";
@@ -1288,13 +1289,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "status_differs"
             | "dispute"
             | "callback_failed"
-            | "charge_unknown";
+            | "charge_unknown"
+            | "webhook_refused";
           openedAt: number;
           paymentRef: string | null;
           processor: "stripe" | "paypal";
           reportedAt: number | null;
           resolvedAt: number | null;
         }>,
+        Name
+      >;
+      webhookRefused: FunctionReference<
+        "mutation",
+        "internal",
+        { detail: string; now: number; processor: "stripe" | "paypal" },
+        boolean,
         Name
       >;
     };
