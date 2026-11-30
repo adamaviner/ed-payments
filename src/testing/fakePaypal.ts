@@ -29,6 +29,8 @@ interface SetupToken {
   merchantCustomerId: string
   behaviour: VaultBehaviour
   source?: { card?: { brand: string; last_digits: string; expiry: string }; paypal?: { email_address: string } }
+  /** A PayPal account's agreement, as asked for when the token was made. */
+  usagePattern?: string
 }
 
 interface Order {
@@ -196,7 +198,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
       return ok(w)
     }
     if (method === 'POST' && url.pathname === '/v3/vault/setup-tokens') {
-      const b = body as { customer?: { id?: string; merchant_customer_id?: string }; payment_source: { card?: unknown; paypal?: unknown } }
+      const b = body as { customer?: { id?: string; merchant_customer_id?: string }; payment_source: { card?: unknown; paypal?: { usage_pattern?: string } } }
       const kind = b.payment_source.paypal ? 'paypal' : 'card'
       const t: SetupToken = {
         id: `FAKESETUP${++n}`,
@@ -205,6 +207,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
         customerId: b.customer?.id ?? `FAKECUST${++n}`,
         merchantCustomerId: b.customer?.merchant_customer_id ?? '',
         behaviour: 'ok',
+        usagePattern: b.payment_source.paypal?.usage_pattern,
       }
       setupTokens.set(t.id, t)
       return remember(setupJson(t), 201)
@@ -390,7 +393,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
       id: t.id,
       status: t.status,
       customer: { id: t.customerId, merchant_customer_id: t.merchantCustomerId },
-      payment_source: t.source ?? { [t.kind]: {} },
+      payment_source: t.kind === 'paypal' ? { paypal: { ...t.source?.paypal, ...(t.usagePattern ? { usage_pattern: t.usagePattern } : {}) } } : (t.source ?? { card: {} }),
       links: t.status === 'PAYER_ACTION_REQUIRED' ? [{ href: `https://www.sandbox.paypal.com/agreements/approve?approval_session_id=${t.id}`, rel: 'approve', method: 'GET' }] : [],
     }
   }

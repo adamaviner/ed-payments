@@ -270,6 +270,20 @@ describe('a schedule on a saved method', () => {
     await expect(t.action(api.monthly.changeMethod, { scheduleId })).rejects.toThrow(/one new method/)
   })
 
+  test('changeScheduleMethod keeps the agreement the payer approved on PayPal’s page, read from the setup token', async () => {
+    const { t, saved, start } = setup()
+    const { scheduleId } = await start(await saved())
+    const pattern = async (recurring: boolean) => {
+      const { setupTokenId } = await t.action(api.monthly.paypalSetup, { donor: 'd1', kind: 'paypal', recurring })
+      pp.approveSetup(setupTokenId, { paypalEmail: 'd1@example.org' })
+      const view = await t.action(api.monthly.changeMethod, { scheduleId, paypalSetupTokenId: setupTokenId })
+      const tokenId = view.paymentMethodId!.replace('paypal:', '')
+      return (await t.run(async (ctx) => await ctx.runQuery(pay.customers.paypalMethod, { paymentTokenId: tokenId })))?.method.usagePattern
+    }
+    expect(await pattern(false)).toBe('UNSCHEDULED_POSTPAID')
+    expect(await pattern(true)).toBe('RECURRING_PREPAID')
+  })
+
   test('a method in use can’t be removed; one detached at Stripe cancels its schedules', async () => {
     const { t, calls, schedule, saved, start } = setup()
     const pm = await saved()

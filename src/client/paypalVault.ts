@@ -100,6 +100,7 @@ export async function savePaypalMethod(p: Payments, ctx: RunActionCtx, a: { owne
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(a.setupTokenId)) throw new ConvexError(UNUSABLE)
   await p.takeLimits(ctx, 'save', a.payerEmail, 1, a.limitKey)
   const tag = await paypalOwnerTag(p.app, a.owner)
+  let approved: string | undefined
   const token = await p.withPaypal(ctx, async (call): Promise<PaypalPaymentToken> => {
     let setup
     try {
@@ -111,6 +112,7 @@ export async function savePaypalMethod(p: Payments, ctx: RunActionCtx, a: { owne
     if (setup.customer?.merchant_customer_id !== tag) throw new ConvexError(UNUSABLE)
     // Still with the buyer (PayPal's page, or 3-D Secure). Anything else is PayPal's to accept or refuse below.
     if (setup.status === 'PAYER_ACTION_REQUIRED') throw new ConvexError('PayPal hasn’t approved that payment method yet. Please try again.')
+    approved = setup.payment_source?.paypal?.usage_pattern
     try {
       return await paypal.createPaymentToken(call, a.setupTokenId, `save-${a.setupTokenId}`)
     } catch (err) {
@@ -138,7 +140,8 @@ export async function savePaypalMethod(p: Payments, ctx: RunActionCtx, a: { owne
     kind: what.kind,
     label: what.label,
     // A PayPal account's agreement, said again with each recurring charge.
-    usagePattern: what.kind === 'paypal' ? (a.recurring ? RECURRING_USAGE_PATTERN : 'UNSCHEDULED_POSTPAID') : undefined,
+    // The one the payer approved, as the setup token says; `recurring` only when PayPal leaves it out.
+    usagePattern: what.kind === 'paypal' ? (approved ?? (a.recurring ? RECURRING_USAGE_PATTERN : 'UNSCHEDULED_POSTPAID')) : undefined,
     now: Date.now(),
   })
   // The same setup token saved again after the method was removed: PayPal has deleted it.

@@ -334,7 +334,7 @@ export async function changeScheduleMethod(
   if (s.status === 'cancelled') throw new ConvexError('This schedule was cancelled.')
   if (s.status === 'starting') throw new ConvexError('This schedule hasn’t started yet.')
   const saved = a.paypalSetupTokenId
-    ? await savePaypalMethod(p, ctx, { owner: s.owner, setupTokenId: a.paypalSetupTokenId, recurring: true, limitKey: a.limitKey })
+    ? await savePaypalMethod(p, ctx, { owner: s.owner, setupTokenId: a.paypalSetupTokenId, limitKey: a.limitKey })
     : await verifyOwner(p, ctx, { owner: s.owner, paymentMethodId: a.paymentMethodId ?? '' })
   return await updateSchedule(p, ctx, { scheduleId: s.id, paymentMethodId: saved.paymentMethodId, amountCents: a.amountCents, by: a.by })
 }

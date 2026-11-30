@@ -419,9 +419,9 @@ export const defined = app.defineModules({
       handler: async (ctx, a) => await payments.changeScheduleMethod(ctx, { ...a, by: 'donor' }),
     }),
     paypalSetup: app.action({
-      args: { donor: v.string(), kind: v.union(v.literal('card'), v.literal('paypal')) },
+      args: { donor: v.string(), kind: v.union(v.literal('card'), v.literal('paypal')), recurring: v.optional(v.boolean()) },
       handler: async (ctx, a): Promise<{ setupTokenId: string; clientId: string }> =>
-        await payments.setupPaypalMethod(ctx, { owner: { type: 'donor', id: a.donor }, payer: { email: `${a.donor}@example.org` }, kind: a.kind, recurring: true }),
+        await payments.setupPaypalMethod(ctx, { owner: { type: 'donor', id: a.donor }, payer: { email: `${a.donor}@example.org` }, kind: a.kind, recurring: a.recurring ?? true }),
     }),
     methods: app.action({
       args: { donor: v.string() },

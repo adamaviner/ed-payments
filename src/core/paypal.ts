@@ -261,7 +261,8 @@ export interface PaypalSetupToken {
   /** CREATED, PAYER_ACTION_REQUIRED (the buyer approves on PayPal, or 3-D Secure), APPROVED, VAULTED, TOKENIZED. */
   status: string
   customer?: { id?: string; merchant_customer_id?: string }
-  payment_source?: PaypalPaymentToken['payment_source']
+  /** A PayPal account's also says the agreement the payer is asked to approve (usage_pattern). */
+  payment_source?: PaypalPaymentToken['payment_source'] & { paypal?: { usage_pattern?: string } }
   links?: PaypalLink[]
 }
 
