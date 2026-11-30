@@ -952,6 +952,9 @@ the webhooks registered on the live deployment:
 
 ### Unreleased
 
+- **Giving up a PayPal charge anyway:** `adminApi().giveUpCharge` refuses with code `search_incomplete` when PayPal's
+  Transaction Search can't rule the charge out (not enabled, too many payments, older than 31 days); `force: true` (the
+  admin looked in PayPal) gives up anyway, the reason recorded naming them. `PaymentsAdminPage` offers "Give up anyway" then.
 - **Lapsed schedules free the thing:** a lapsed schedule (and its paid first payment) no longer refuses a new start or
   `startSchedule` for the same ref and purpose, as a cancelled one doesn't. Resuming it, or giving it a new method, is
   refused once another schedule or payment has the thing. `startSchedule` on a saved method is now refused for a thing a

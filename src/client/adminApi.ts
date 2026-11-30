@@ -252,17 +252,19 @@ function chargesAdmin<C extends GenericValidator>(p: Payments<C>) {
      * Gives up on an off-session charge with an unknown outcome: it fails, and the app's on.failed
      * decides what next (e.g. ask the buyer to pay). Stripe is asked first: a charge it shows paid or
      * on its way is settled instead, and one still open there is canceled, so giving up can never
-     * leave a charge behind that pays later.
+     * leave a charge behind that pays later. PayPal's Transaction Search is asked for a charge whose order id never came
+     * back; when it can't be complete the call refuses with code 'search_incomplete', and `force` (the admin looked in
+     * PayPal) gives up anyway, the reason naming them.
      */
     giveUpCharge: actionGeneric({
-      args: { auth, checkoutId: v.string() },
+      args: { auth, checkoutId: v.string(), force: v.optional(v.boolean()) },
       handler: async (ctx, a): Promise<{ status: string }> => {
         const who = await admin(p, ctx, a.auth)
         const x = await ctx.runQuery(c.checkouts.get, { id: a.checkoutId })
         if (!x || x.app !== p.app || x.kind !== 'offSession') throw new ConvexError('There is no such charge.')
         if (x.status !== 'created' && x.status !== 'pending')
           throw new ConvexError(x.status === 'processing' ? 'A bank payment for this is on its way; wait for it.' : `This charge is already ${x.status}.`)
-        if (x.processor === 'paypal') return await giveUpPaypalCharge(p, ctx, x, who.name)
+        if (x.processor === 'paypal') return await giveUpPaypalCharge(p, ctx, x, who.name, { force: a.force })
         const pi = await findIntent(p, x)
         if (pi && (await settleIntent(p, ctx, x, pi))) return { status: (await ctx.runQuery(c.checkouts.get, { id: x.id }))?.status ?? x.status }
         if (pi && pi.status !== 'canceled') await stripe.cancelPaymentIntent(p.stripeKeys(), pi.id, { fetch: p.fetch })

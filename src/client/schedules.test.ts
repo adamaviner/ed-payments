@@ -1029,6 +1029,28 @@ describe('one payment per period', () => {
     expect(await s.status(checkoutId)).toMatchObject({ status: 'pending' })
   })
 
+  test('PayPal, no order id: an admin who looked in PayPal may give up anyway (force) when the search can’t be complete; the reason names them', async () => {
+    const s = setup()
+    const { scheduleId, checkoutId } = await paypalSchedule(s)
+    pp.enableSearch(false)
+    vi.setSystemTime((await s.status(checkoutId)).lastTriedAt! + 4 * 60 * 60_000)
+    await expect(s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })).rejects.toThrow(/search_incomplete/)
+    expect(await s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId, force: true })).toEqual({ status: 'failed' })
+    expect(await s.status(checkoutId)).toMatchObject({
+      status: 'failed',
+      lastError: expect.stringMatching(/^Given up by Bo, without a complete PayPal search \(PayPal's Transaction Search isn't enabled/),
+    })
+    expect(await s.schedule(scheduleId)).toMatchObject({ status: 'past_due', period: '2030-02' })
+  })
+
+  test("PayPal, no order id: force doesn’t skip the three hours PayPal's search lags", async () => {
+    const s = setup()
+    const { checkoutId } = await paypalSchedule(s)
+    pp.enableSearch()
+    await expect(s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId, force: true })).rejects.toThrow(/PayPal can take up to three hours/)
+    expect(await s.status(checkoutId)).toMatchObject({ status: 'pending' })
+  })
+
   test('PayPal, no order id: more pages than the search reads, or a charge older than the search reaches, is not taken as nothing paid', async () => {
     const s = setup()
     const { checkoutId } = await paypalSchedule(s)

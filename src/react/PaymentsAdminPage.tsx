@@ -56,7 +56,8 @@ interface Shared {
   stepped: <R>(action: 'approve' | 'send', fn: () => Promise<R>) => Promise<R>
 }
 
-const isStepUp = (err: unknown) => err instanceof ConvexError && typeof err.data === 'object' && err.data !== null && (err.data as { code?: unknown }).code === 'step_up'
+const hasCode = (err: unknown, code: string) => err instanceof ConvexError && typeof err.data === 'object' && err.data !== null && (err.data as { code?: unknown }).code === code
+const isStepUp = (err: unknown) => hasCode(err, 'step_up')
 
 export function PaymentsAdminPage(props: PaymentsAdminPageProps) {
   // Left out rather than sent as undefined, so an app on Convex auth sends no `auth` at all.
@@ -448,7 +449,20 @@ function IssueRow({ shared, issue }: { shared: Shared; issue: PaymentIssue }) {
   const giveUpCharge = useAction(api.giveUpCharge)
   const { error, run, busy } = useSaver()
   const [outcome, setOutcome] = useState<string | null>(null)
+  const [searchIncomplete, setSearchIncomplete] = useState(false)
   const checkoutId = issue.kind === 'charge_unknown' ? issue.checkoutId : null
+  const giveUp = (id: string, force: boolean) =>
+    run(async () => {
+      setOutcome(null)
+      try {
+        const r = await giveUpCharge({ ...args, checkoutId: id, ...(force ? { force } : {}) })
+        setSearchIncomplete(false)
+        setOutcome(r.status === 'failed' ? 'Given up: the charge is failed and the app was told.' : `Stripe had this charge as ${r.status}; recorded that instead.`)
+      } catch (err) {
+        setSearchIncomplete(hasCode(err, 'search_incomplete'))
+        throw err
+      }
+    })
 
   return (
     <li className="flex flex-col gap-2 px-3 py-2 text-sm">
@@ -477,19 +491,14 @@ function IssueRow({ shared, issue }: { shared: Shared; issue: PaymentIssue }) {
               >
                 Try the charge again
               </ConfirmButton>
-              <ConfirmButton
-                disabled={busy}
-                confirmLabel="Give up on this charge?"
-                onConfirm={() =>
-                  run(async () => {
-                    setOutcome(null)
-                    const r = await giveUpCharge({ ...args, checkoutId })
-                    setOutcome(r.status === 'failed' ? 'Given up: the charge is failed and the app was told.' : `Stripe had this charge as ${r.status}; recorded that instead.`)
-                  })
-                }
-              >
+              <ConfirmButton disabled={busy} confirmLabel="Give up on this charge?" onConfirm={() => giveUp(checkoutId, false)}>
                 Give up
               </ConfirmButton>
+              {searchIncomplete && (
+                <ConfirmButton disabled={busy} confirmLabel="Not in PayPal: give up?" onConfirm={() => giveUp(checkoutId, true)}>
+                  Give up anyway
+                </ConfirmButton>
+              )}
             </>
           )}
           <Button disabled={busy} onClick={() => void run(() => resolveIssue({ ...args, issueId: issue.id }))}>

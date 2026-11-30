@@ -269,12 +269,12 @@ const LOOK_IN_PAYPAL = 'Look for it in PayPal before giving it up.'
  * The capture PayPal made for this charge, found by its tag in Transaction Search (for a charge whose order id never
  * came back), searching only from just before the charge was made to an hour after its last try. Null only when the
  * whole window was searched and nothing is there; a search PayPal refuses (403), one with more pages than are read, or
- * a charge older than the search reaches throws, telling the admin to look in PayPal, as nothing paid can't be known.
+ * a charge older than the search reaches is `incomplete` (why), as nothing paid can't be known.
  */
-async function taggedCapture(p: Payments, ctx: RunActionCtx, c: Checkout, now: number): Promise<FoundTransaction | null> {
+async function taggedCapture(p: Payments, ctx: RunActionCtx, c: Checkout, now: number): Promise<FoundTransaction | { incomplete: string } | null> {
   const start = c.createdAt - 5 * 60_000
   const end = Math.min((c.lastTriedAt ?? c.createdAt) + 60 * 60_000, now)
-  if (start < now - 31 * DAY + 60_000) throw new ConvexError(`This charge is older than PayPal's Transaction Search reaches (31 days). ${LOOK_IN_PAYPAL}`)
+  if (start < now - 31 * DAY + 60_000) return { incomplete: "This charge is older than PayPal's Transaction Search reaches (31 days)." }
   try {
     for (let page = 1; page <= SEARCH_PAGES; page++) {
       const res = await p.withPaypal(ctx, (call) => searchTransactions(call, { start, end, page }))
@@ -286,20 +286,22 @@ async function taggedCapture(p: Payments, ctx: RunActionCtx, c: Checkout, now: n
       if (page >= res.totalPages) return null
     }
   } catch (err) {
-    if (err instanceof ProcessorError && err.status === 403)
-      throw new ConvexError(`PayPal's Transaction Search isn't enabled for this app, so this charge can't be looked for there. ${LOOK_IN_PAYPAL}`)
+    if (err instanceof ProcessorError && err.status === 403) return { incomplete: "PayPal's Transaction Search isn't enabled for this app, so this charge can't be looked for there." }
     throw err
   }
-  throw new ConvexError(`PayPal has too many payments around this charge to be sure none of them is it. ${LOOK_IN_PAYPAL}`)
+  return { incomplete: 'PayPal has too many payments around this charge to be sure none of them is it.' }
 }
 
 /**
  * A person gives up on a PayPal charge whose outcome was unknown. An order PayPal made for it is
  * looked at first: captured means paid (settled instead). Without an order id, Transaction Search is
  * asked for a capture tagged with the charge; none there is only certain three hours after the last
- * try (PayPal's search lags that much), so until then giving up is refused, saying when to try again.
+ * try (PayPal's search lags that much), so until then giving up is refused, saying when to try again. A search that
+ * can't be complete (not enabled, too many payments, older than it reaches) refuses with code 'search_incomplete', unless
+ * `force`: the admin looked in PayPal themselves, and the reason recorded says so and names them.
  */
-export async function giveUpPaypalCharge(p: Payments, ctx: RunActionCtx, c: Checkout, who: string): Promise<{ status: string }> {
+export async function giveUpPaypalCharge(p: Payments, ctx: RunActionCtx, c: Checkout, who: string, o: { force?: boolean } = {}): Promise<{ status: string }> {
+  let reason = `Given up by ${who}: ${c.lastError ?? 'the charge didn’t complete'}`
   const now = Date.now()
   const statusNow = async () => ({ status: (await ctx.runQuery(p.component.checkouts.get, { id: c.id }))?.status ?? c.status })
   if (c.processorCheckoutId) {
@@ -308,11 +310,13 @@ export async function giveUpPaypalCharge(p: Payments, ctx: RunActionCtx, c: Chec
     if (await settleCharge(p, ctx, c, order)) return await statusNow()
   } else {
     const found = await taggedCapture(p, ctx, c, now)
-    if (found?.status === 'S') {
+    if (found && 'incomplete' in found) {
+      if (!o.force) throw new ConvexError({ code: 'search_incomplete', message: `${found.incomplete} ${LOOK_IN_PAYPAL}` })
+      reason = `Given up by ${who}, without a complete PayPal search (${found.incomplete}): ${c.lastError ?? 'the charge didn’t complete'}`
+    } else if (found?.status === 'S') {
       await ctx.runMutation(p.component.checkouts.settlePaid, { id: c.id, paymentRef: found.transactionId, paidCents: found.amountCents, now })
       return await statusNow()
-    }
-    if (found) {
+    } else if (found) {
       await ctx.runMutation(p.component.checkouts.markProcessing, { id: c.id, paymentRef: found.transactionId, now })
       return await statusNow()
     }
@@ -320,6 +324,6 @@ export async function giveUpPaypalCharge(p: Payments, ctx: RunActionCtx, c: Chec
     if (now < sure)
       throw new ConvexError(`PayPal can take up to three hours to show a payment, and none shows for this charge yet. Give up on it after ${timeInNewYork(sure)} (New York time), or retry it.`)
   }
-  await ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason: `Given up by ${who}: ${c.lastError ?? 'the charge didn’t complete'}`, now: Date.now() })
+  await ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason, now: Date.now() })
   return { status: 'failed' }
 }
