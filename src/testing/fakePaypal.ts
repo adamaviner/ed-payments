@@ -29,6 +29,8 @@ interface SetupToken {
   merchantCustomerId: string
   behaviour: VaultBehaviour
   source?: { card?: { brand: string; last_digits: string; expiry: string }; paypal?: { email_address: string } }
+  /** A PayPal account's agreement, as asked for when the token was made. */
+  usagePattern?: string
 }
 
 interface Order {
@@ -53,18 +55,34 @@ export interface FakePaypalOptions {
   apiBase?: string
   /** Whether Transaction Search is enabled on the app (it isn't on the real sandbox app: 403). */
   search?: boolean
+  /** The webhook id the app's PAYPAL_WEBHOOK_ID must name for a delivery to verify (the test app's: WHFAKE). */
+  webhookId?: string
   fallback?: (input: string, init?: RequestInit) => Promise<Response>
 }
 
 const ok = (body: unknown, status = 200) => Response.json(body, { status })
+/** PayPal's 400 to verify-webhook-signature for a webhook id that isn't letters and digits, as the sandbox sends it. */
+export const malformedWebhookId = (value: string) =>
+  Response.json(
+    {
+      name: 'INVALID_REQUEST',
+      message: 'Request is not well-formed, syntactically incorrect, or violates schema.',
+      details: [{ field: '/webhook_id', value, location: 'body', issue: 'must match "^[a-zA-Z0-9]+$"' }],
+      links: [],
+    },
+    { status: 400 },
+  )
+
 const issue = (status: number, name: string, issueName: string, description: string) => Response.json({ name, details: [{ issue: issueName, description }], message: description }, { status })
 
-export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', search = false, fallback }: FakePaypalOptions = {}) {
+export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', search = false, webhookId = 'WHFAKE', fallback }: FakePaypalOptions = {}) {
   const orders = new Map<string, Order>()
   const refunds = new Map<string, PaypalRefund & { captureId: string }>()
   const replies = new Map<string, { status: number; reply: unknown }>()
   const webhooks = new Map<string, { id: string; url: string; event_types: { name: string }[] }>()
-  const calls: { method: string; path: string; body: unknown }[] = []
+  const calls: { method: string; path: string; query: URLSearchParams; body: unknown }[] = []
+  /** The body each delivery was signed over, by transmission id, as PayPal checks the event it is given against it. */
+  const signed = new Map<string, string>()
   let n = 0
   let tokens = 0
   let captureOutcome: PaypalCapture['status'] = 'COMPLETED'
@@ -74,6 +92,8 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
   let nextSavedLater = false
   let refuse: ((call: { method: string; path: string }) => Response | undefined) | undefined
   let searchEnabled = search
+  /** The most rows Transaction Search puts on a page, whatever page_size asks (PayPal's own cap is 500). */
+  let searchPageCap = 500
   const activity: { at: number; detail: unknown }[] = []
   const setupTokens = new Map<string, SetupToken>()
   const vaultCharges: { vaultId: string; body: unknown }[] = []
@@ -155,7 +175,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
     const method = init?.method ?? 'GET'
     const raw = typeof init?.body === 'string' ? init.body : ''
     const body: unknown = raw && (raw.startsWith('{') || raw.startsWith('[')) ? JSON.parse(raw) : raw
-    calls.push({ method, path: url.pathname, body })
+    calls.push({ method, path: url.pathname, query: url.searchParams, body })
     const refused = refuse?.({ method, path: url.pathname })
     if (refused) return refused
     const requestId = new Headers(init?.headers).get('paypal-request-id')
@@ -170,8 +190,11 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
 
     if (url.pathname === '/v1/oauth2/token') return ok({ access_token: `A21-fake-${++tokens}`, token_type: 'Bearer', expires_in: 32_399 })
     if (url.pathname === '/v1/notifications/verify-webhook-signature') {
-      const sig = (body as { transmission_sig?: string }).transmission_sig
-      return ok({ verification_status: sig === VALID_SIGNATURE ? 'SUCCESS' : 'FAILURE' })
+      const v = body as { transmission_id?: string; transmission_sig?: string; webhook_id?: string; webhook_event?: unknown }
+      // As the sandbox answers a webhook id that isn't letters and digits (a typo'd PAYPAL_WEBHOOK_ID): not a FAILURE, a 400.
+      if (!/^[a-zA-Z0-9]+$/.test(v.webhook_id ?? '')) return malformedWebhookId(v.webhook_id ?? '')
+      const asSigned = !!v.transmission_id && signed.get(v.transmission_id) === JSON.stringify(v.webhook_event)
+      return ok({ verification_status: v.transmission_sig === VALID_SIGNATURE && v.webhook_id === webhookId && asSigned ? 'SUCCESS' : 'FAILURE' })
     }
     if (url.pathname === '/v1/notifications/webhooks') {
       if (method === 'GET') return ok({ webhooks: [...webhooks.values()] })
@@ -194,7 +217,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
       return ok(w)
     }
     if (method === 'POST' && url.pathname === '/v3/vault/setup-tokens') {
-      const b = body as { customer?: { id?: string; merchant_customer_id?: string }; payment_source: { card?: unknown; paypal?: unknown } }
+      const b = body as { customer?: { id?: string; merchant_customer_id?: string }; payment_source: { card?: unknown; paypal?: { usage_pattern?: string } } }
       const kind = b.payment_source.paypal ? 'paypal' : 'card'
       const t: SetupToken = {
         id: `FAKESETUP${++n}`,
@@ -203,6 +226,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
         customerId: b.customer?.id ?? `FAKECUST${++n}`,
         merchantCustomerId: b.customer?.merchant_customer_id ?? '',
         behaviour: 'ok',
+        usagePattern: b.payment_source.paypal?.usage_pattern,
       }
       setupTokens.set(t.id, t)
       return remember(setupJson(t), 201)
@@ -343,7 +367,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
       const from = Date.parse(url.searchParams.get('start_date') ?? '')
       const to = Date.parse(url.searchParams.get('end_date') ?? '')
       if (!(to > from) || to - from > 31 * DAY) return issue(400, 'INVALID_REQUEST', 'INVALID_DATE_RANGE', 'Date range is greater than 31 days')
-      const size = Number(url.searchParams.get('page_size') ?? 100)
+      const size = Math.min(Number(url.searchParams.get('page_size') ?? 100), searchPageCap)
       const page = Number(url.searchParams.get('page') ?? 1)
       const inRange = searchRows().filter((r) => r.at >= from && r.at <= to)
       const details = inRange.slice((page - 1) * size, page * size).map((r) => r.detail)
@@ -388,7 +412,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
       id: t.id,
       status: t.status,
       customer: { id: t.customerId, merchant_customer_id: t.merchantCustomerId },
-      payment_source: t.source ?? { [t.kind]: {} },
+      payment_source: t.kind === 'paypal' ? { paypal: { ...t.source?.paypal, ...(t.usagePattern ? { usage_pattern: t.usagePattern } : {}) } } : (t.source ?? { card: {} }),
       links: t.status === 'PAYER_ACTION_REQUIRED' ? [{ href: `https://www.sandbox.paypal.com/agreements/approve?approval_session_id=${t.id}`, rel: 'approve', method: 'GET' }] : [],
     }
   }
@@ -431,18 +455,20 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
     return o
   }
 
-  /** The request a test posts to the app's webhook route, with headers the fake's verify endpoint accepts (or not). */
-  function webhook(event: PaypalEvent, o: { valid?: boolean } = {}): RequestInit {
+  /** The request a test posts to the app's webhook route, with headers the fake's verify endpoint accepts (or not), sent at `at` (default now). */
+  function webhook(event: PaypalEvent, o: { valid?: boolean; at?: number } = {}): RequestInit {
+    const body = JSON.stringify(event)
+    signed.set(`t-${event.id}`, body)
     return {
       method: 'POST',
-      body: JSON.stringify(event),
+      body,
       headers: {
         'content-type': 'application/json',
         'paypal-auth-algo': 'SHA256withRSA',
         'paypal-cert-url': 'https://api.sandbox.paypal.com/v1/notifications/certs/CERT-fake',
         'paypal-transmission-id': `t-${event.id}`,
         'paypal-transmission-sig': o.valid === false ? 'forged' : VALID_SIGNATURE,
-        'paypal-transmission-time': new Date().toISOString(),
+        'paypal-transmission-time': new Date(o.at ?? Date.now()).toISOString(),
       },
     }
   }
@@ -601,11 +627,21 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
      * The buyer approves on PayPal's page or the buttons, with PayPal's own button (default) or the buttons' card form:
      * the order's payment_source says which, as PayPal's does. Returns the CHECKOUT.ORDER.APPROVED webhook.
      */
-    approve(id: string, o: { eventId?: string; with?: 'paypal' | 'card' } = {}) {
+    approve(id: string, o: { eventId?: string; with?: 'paypal' | 'card'; at?: number } = {}) {
       const x = order(id)
       x.status = 'APPROVED'
       if (!x.card) x.paidWith = o.with ?? 'paypal'
-      return webhook(paypalEvent('CHECKOUT.ORDER.APPROVED', { ...orderJson(x) }, o.eventId))
+      return webhook(paypalEvent('CHECKOUT.ORDER.APPROVED', { ...orderJson(x) }, o.eventId), { at: o.at })
+    },
+    /** Transaction Search answers at most this many rows a page, so a test can need more pages than a caller reads. */
+    searchPageSize(n: number) {
+      searchPageCap = n
+    },
+    /** A pending capture completes or is declined at PayPal, with no webhook (send captureEvent for one). */
+    captureBecomes(id: string, status: 'COMPLETED' | 'DECLINED') {
+      const x = order(id)
+      if (!x.capture) throw new Error(`fakePaypal: order ${id} isn’t captured`)
+      x.capture.status = status
     },
     /** PAYMENT.CAPTURE.COMPLETED (or another capture event) for a captured order. */
     captureEvent(id: string, name: 'PAYMENT.CAPTURE.COMPLETED' | 'PAYMENT.CAPTURE.PENDING' | 'PAYMENT.CAPTURE.DECLINED' = 'PAYMENT.CAPTURE.COMPLETED') {

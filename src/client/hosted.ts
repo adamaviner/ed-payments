@@ -8,7 +8,7 @@ import { stripe } from '../core/stripe.js'
 import { isMethodFor, tagFor, type Method } from '../core/types.js'
 import type { EmbeddedPayment, OnPagePayment, Payments, RunActionCtx, StartArgs, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
 import { PAID_SENTENCE, attachStarted, reuseOrClose } from './hostedReuse.js'
-import { cleanPayer, errorText, refuseChangedQuote, withParam } from './util.js'
+import { cleanPayer, serverErrorText, refuseChangedQuote, withParam } from './util.js'
 
 const DEFAULT_EXPIRY_MS = 3 * 60 * 60_000
 
@@ -38,16 +38,21 @@ export async function start(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown
   throw new ConvexError(STALE_PRESS)
 }
 
-/**
- * @internal start, and for a schedule's first payment (startScheduleCheckout) the schedule it
- * starts and the payer's customer at the processor, so the method that pays is saved with it.
- */
-export async function begin(
-  p: Payments,
-  ctx: RunActionCtx,
-  a: StartArgs<unknown>,
-  save?: { scheduleId: string; schedulePeriod: string; stripeCustomerId?: string; paypalCustomerId?: string },
-): Promise<StartedRedirect | StartedEmbedded | StartedOnPage | Replaced> {
+/** What a schedule's first payment adds to a start: the schedule and period it pays, and the payer's customer at the processor, so the method that pays is saved with it. */
+export interface ScheduleFirst {
+  scheduleId: string
+  schedulePeriod: string
+  stripeCustomerId?: string
+  paypalCustomerId?: string
+}
+
+/** @internal One try of a schedule's first payment (startScheduleCheckout): begin with the schedule it starts. */
+export async function beginScheduleFirst(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown>, save: ScheduleFirst): Promise<StartedRedirect | StartedEmbedded | StartedOnPage | Replaced> {
+  return await begin(p, ctx, a, save)
+}
+
+/** One try of start, or with `save` of a schedule's first payment (beginScheduleFirst). */
+async function begin(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown>, save?: ScheduleFirst): Promise<StartedRedirect | StartedEmbedded | StartedOnPage | Replaced> {
   if (!isMethodFor(a.processor, a.method)) throw new ConvexError(`${a.processor === 'stripe' ? 'Stripe' : 'PayPal'} doesn’t take ${a.method} payments here.`)
   if (!Number.isInteger(a.amountCents) || a.amountCents < 1) throw new ConvexError('A checkout needs an amount of at least one cent.')
   p.checkContext(a.context)
@@ -93,8 +98,8 @@ export async function begin(
     if (made.onPage) return { checkoutId, onPage: made.onPage, reused: false }
     return made.embedded ? { checkoutId, embedded: made.embedded } : { checkoutId, redirectUrl: made.url }
   } catch (err) {
-    await ctx.runMutation(p.component.checkouts.failStart, { id: checkoutId, error: errorText(err), now: Date.now() })
-    console.error(`payments: starting ${a.processor} checkout ${checkoutId} failed: ${errorText(err)}`)
+    await ctx.runMutation(p.component.checkouts.failStart, { id: checkoutId, error: serverErrorText(err), now: Date.now() })
+    console.error(`payments: starting ${a.processor} checkout ${checkoutId} failed: ${serverErrorText(err)}`)
     throw new ConvexError(`${a.processor === 'stripe' ? 'Stripe' : 'PayPal'} couldn’t start the payment just now. Please try again in a moment.`)
   }
 }
@@ -197,6 +202,6 @@ export async function startPaypal(p: Payments, ctx: RunActionCtx, checkoutId: st
   return { id: order.id, url }
 }
 
-export { saveForSchedule, capturePaypal, settleStripeSession, settlePaypalOrder, paypalSavedArgs } from './hostedSettle.js'
+export { paypalSavedArgs } from './hostedSettle.js'
 export { completeReturn, cancel } from './hostedReturn.js'
 export { reuseOrClose } from './hostedReuse.js'

@@ -4,12 +4,14 @@
 import { ConvexError, v, type ObjectType } from 'convex/values'
 import { paginationOptsValidator, paginationResultValidator } from 'convex/server'
 import type { Doc, Id } from './_generated/dataModel.js'
-import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server.js'
+import { mutation, query, type MutationCtx } from './_generated/server.js'
 import { callHost, callbackBase, checkoutView, findSavedMethod, loadCheckout, notifyHost, openIssue, resolveIssue, view } from './lib.js'
 import { dollars } from '../core/money.js'
 import { callbacks, checkoutKind, checkoutStatus, declineKind, method, payer, processor, ref } from './schema.js'
 import { giveBackOne, limitsArg, takeAll } from './limits.js'
 import { noteScheduleCheckout, scheduleAbandoned, scheduleFailed, schedulePaid, scheduleProcessing } from './schedules.js'
+import { CAPTURE_CLAIM_MS, cancelledByBuyer, chainOf, closeChain, counts, lastInChain, openForRef, paidElsewhere, paidForRef, periodPaid } from './chain.js'
+import { scheduleForThing } from './scheduleHelpers.js'
 
 const already = v.object({ outcome: v.literal('already_handled'), status: checkoutStatus })
 
@@ -44,7 +46,10 @@ const createArgs = {
  * past the rate limits. A charge key already used is the same charge: its checkout is returned (not
  * made), and a different charge under it is refused, as Stripe refuses a key reused with other parameters.
  */
-async function insertCheckout(ctx: MutationCtx, { limits, now, retryOf, scheduleId, ...a }: ObjectType<typeof createArgs>): Promise<{ id: Id<'checkouts'>; created: boolean }> {
+async function insertCheckout(
+  ctx: MutationCtx,
+  { limits, now, retryOf, scheduleId: givenSchedule, schedulePeriod: givenPeriod, ...a }: ObjectType<typeof createArgs>,
+): Promise<{ id: Id<'checkouts'>; created: boolean }> {
   if (!Number.isInteger(a.amountCents) || a.amountCents < 1) throw new ConvexError('A checkout needs an amount of at least one cent.')
   // The same charge key is the same charge: two calls at once make one row.
   if (a.chargeKey) {
@@ -72,22 +77,22 @@ async function insertCheckout(ctx: MutationCtx, { limits, now, retryOf, schedule
   }
   // A retry pays what its charge was for: a schedule's charge carries its schedule and period on,
   // so paying the retry pays the period and a second payment for it is owed back.
-  const from = original && !scheduleId ? await ctx.db.get(original) : null
-  if (from?.scheduleId && from.schedulePeriod) {
-    scheduleId = from.scheduleId
-    a.schedulePeriod = from.schedulePeriod
-  }
+  const from = original && !givenSchedule ? await ctx.db.get(original) : null
+  const inherited = from?.scheduleId && from.schedulePeriod ? { scheduleId: from.scheduleId, period: from.schedulePeriod } : null
+  const scheduleId = inherited?.scheduleId ?? givenSchedule
+  const schedulePeriod = inherited?.period ?? givenPeriod
   const schedule = scheduleId ? ctx.db.normalizeId('schedules', scheduleId) : null
-  if (scheduleId && (!schedule || !a.schedulePeriod)) throw new ConvexError(`No schedule ${scheduleId}.`)
+  if (scheduleId && (!schedule || !schedulePeriod)) throw new ConvexError(`No schedule ${scheduleId}.`)
   const id = await ctx.db.insert('checkouts', {
     ...a,
     ...(original ? { retryOf: original } : {}),
     ...(schedule ? { scheduleId: schedule } : {}),
+    ...(schedulePeriod ? { schedulePeriod } : {}),
     status: 'created',
     refundedCents: 0,
     createdAt: now,
   })
-  if (schedule && a.schedulePeriod) await noteScheduleCheckout(ctx, schedule, id, a.schedulePeriod, a.kind === 'offSession', now)
+  if (schedule && schedulePeriod) await noteScheduleCheckout(ctx, schedule, id, schedulePeriod, a.kind === 'offSession', now)
   return { id, created: true }
 }
 
@@ -116,7 +121,8 @@ export const createCharge = mutation({
 /**
  * create for start and startScheduleCheckout: one payment per thing, an app's ref and purpose. Decided in this
  * transaction, so two starts at once (two tabs, a reload, a double press) make one checkout:
- * - a payment for the thing that is paid or on its way (paidForRef; a paid first payment of a cancelled schedule no longer counts) refuses the start, nothing made ({ paid });
+ * - a payment for the thing that is paid or on its way (paidForRef; a paid first payment of a cancelled schedule no longer counts), or a schedule
+ *   for it (scheduleForThing, whatever started it), refuses the start, nothing made ({ paid });
  * - with replaces, the earlier checkout (when it is this app's for the same ref and purpose) is marked replacedBy, and one
  *   already replaced gives the replacing checkout's id back (created: false), with nothing made and no start counted;
  * - another checkout for the thing still open gives its id back the same way, for the caller to start again with it as replaces.
@@ -129,7 +135,7 @@ export const createForRef = mutation({
     const old = oldId ? await ctx.db.get(oldId) : null
     const same = old && old.app === a.app && old.ref.type === a.ref.type && old.ref.id === a.ref.id && old.purpose === a.purpose ? old : null
     if (same?.replacedBy) return { id: same.replacedBy, created: false }
-    const paid = await paidForRef(ctx, a)
+    const paid = (await paidForRef(ctx, a)) ?? ((await scheduleForThing(ctx, a)) ? 'paid' : null)
     if (paid) return { paid }
     const open = await openForRef(ctx, a, same?._id)
     if (open) return { id: open, created: false }
@@ -139,67 +145,11 @@ export const createForRef = mutation({
   },
 })
 
-type Thing = { app: string; ref: { type: string; id: string }; purpose: string }
-
-/** Only checkouts a start made pay for a thing here: off-session charges and their retries keep their own keys (chargeKey, retryOf, a schedule's period). */
-const started = (x: Doc<'checkouts'>) => x.kind === undefined || x.kind === 'hosted' || x.kind === 'onPage'
-
-const forThing = (ctx: QueryCtx, t: Thing, status: Doc<'checkouts'>['status']) =>
-  ctx.db.query('checkouts').withIndex('by_app_ref_purpose_status', (q) => q.eq('app', t.app).eq('ref.type', t.ref.type).eq('ref.id', t.ref.id).eq('purpose', t.purpose).eq('status', status))
-
-/**
- * How a started payment for the thing stands when one paid it (and wasn't refunded in full) or is paying it by bank (and
- * counts: not owed back); null when none did. A refund_needed one was turned away (the app refused it, the amount was
- * wrong, the buyer cancelled, or another payment came first, which is found itself), so it doesn't pay the thing.
- */
-async function paidForRef(ctx: QueryCtx, t: Thing): Promise<'paid' | 'processing' | null> {
-  for await (const x of forThing(ctx, t, 'paid')) if (started(x) && x.refundedCents < (x.paidCents ?? x.amountCents) && !(await scheduleEnded(ctx, x))) return 'paid'
-  for await (const x of forThing(ctx, t, 'processing')) if (started(x) && counts(x)) return 'processing'
-  return null
-}
-
-/**
- * A schedule's paid first payment pays for the thing until the schedule is cancelled, which is for good: then the payer may
- * start the thing again (rejoin). A lapsed one still counts, as it can start again (resume, a new method, a bank charge that
- * bounced late), and so does a first payment still on its way, which settles even when its schedule was cancelled.
- */
-async function scheduleEnded(ctx: QueryCtx, x: Doc<'checkouts'>): Promise<boolean> {
-  if (!x.scheduleId) return false
-  const s = await ctx.db.get(x.scheduleId)
-  return !s || s.status === 'cancelled'
-}
-
-/** The newest started checkout for the thing still open (other than `except`, the one a press is replacing). */
-async function openForRef(ctx: QueryCtx, t: Thing, except?: Id<'checkouts'>): Promise<Id<'checkouts'> | null> {
-  let newest: Doc<'checkouts'> | null = null
-  for (const status of ['created', 'pending'] as const) {
-    for await (const x of forThing(ctx, t, status).order('desc')) {
-      if (x._id === except || !started(x)) continue
-      if (!newest || x._creationTime > newest._creationTime) newest = x
-      break
-    }
-  }
-  return newest?._id ?? null
-}
-
-/** Far more checkouts than one attempt's chain of presses has (each press is rate-limited): walks along a chain (latest, chainOf) stop there. */
-const MAX_CHAIN = 100
-
 /** The last checkout in a chain of presses (replacedBy), from the one an app kept; the id itself when it wasn't replaced. */
 export const latest = query({
   args: { id: v.string() },
   returns: v.string(),
-  handler: async (ctx, { id }) => {
-    let at = ctx.db.normalizeId('checkouts', id)
-    let last = id
-    for (let i = 0; at && i < MAX_CHAIN; i++) {
-      const c: Doc<'checkouts'> | null = await ctx.db.get(at)
-      if (!c?.replacedBy) break
-      last = c.replacedBy
-      at = c.replacedBy
-    }
-    return last
-  },
+  handler: (ctx, { id }) => lastInChain(ctx, id),
 })
 
 /** The processor made its checkout: remember its id; the buyer is on their way. */
@@ -241,7 +191,7 @@ export const failStart = mutation({
   handler: async (ctx, { id, error, now }) => {
     const c = await loadCheckout(ctx, id)
     if (c.status !== 'created') return null
-    await ctx.db.patch(c._id, { status: 'failed', lastError: error, settledAt: now })
+    await ctx.db.patch(c._id, { status: 'failed', lastError: error, settledAt: now, startFailedAt: now })
     await scheduleAbandoned(ctx, c, now)
     return null
   },
@@ -249,21 +199,25 @@ export const failStart = mutation({
 
 /** A bank payment was accepted and the money is on its way (days, for ACH). The host's onProcessing is told (e.g. to pause a deadline). */
 export const markProcessing = mutation({
-  args: { id: v.string(), paymentRef: v.optional(v.string()), method: v.optional(method), now: v.optional(v.number()) },
+  args: { id: v.string(), paymentRef: v.optional(v.string()), method: v.optional(method), now: v.number() },
   returns: v.union(v.object({ outcome: v.literal('processing'), closed: v.optional(v.array(v.string())) }), already),
   handler: async (ctx, { id, paymentRef, method, now }) => {
     const c = await loadCheckout(ctx, id)
-    // Like settlePaid, money on its way to a checkout that expired or failed is still money taken.
-    if (!SETTLEABLE.has(c.status) || c.status === 'processing') return { outcome: 'already_handled' as const, status: c.status }
-    const patch = { status: 'processing' as const, paymentRef: paymentRef ?? c.paymentRef, method: method ?? c.method, lastError: undefined }
+    // Like settlePaid, money on its way to a checkout that expired, or whose start failed, is still money taken. A
+    // payment that failed at the processor (a bounced debit, a declined capture) stays failed: a late "processing" for it is stale.
+    const stale = c.status === 'failed' && c.startFailedAt === undefined
+    if (!SETTLEABLE.has(c.status) || c.status === 'processing' || stale) return { outcome: 'already_handled' as const, status: c.status }
+    // startFailedAt is cleared: the lift from failed is allowed once, so a later failure of this payment is final.
+    const patch = { status: 'processing' as const, paymentRef: paymentRef ?? c.paymentRef, method: method ?? c.method, lastError: undefined, lastCheckedAt: now, startFailedAt: undefined }
     await ctx.db.patch(c._id, patch)
-    await resolveIssue(ctx, c._id, 'charge_unknown', now ?? Date.now())
-    // The buyer cancelled it, or another payment in its chain of presses came first: the money will be
-    // owed back when it arrives (settlePaid), so the sale isn't going ahead.
-    if (cancelledByBuyer(c) || (await paidInChain(ctx, c))) return { outcome: 'processing' as const }
-    await scheduleProcessing(ctx, { ...c, ...patch }, now ?? Date.now())
-    await notifyHost(ctx, { ...c, ...patch }, 'onProcessing', { paymentRef: patch.paymentRef ?? null, amountCents: c.amountCents }, now ?? Date.now())
-    return { outcome: 'processing' as const, ...(await closeChain(ctx, c, now ?? Date.now())) }
+    await resolveIssue(ctx, c._id, 'charge_unknown', now)
+    // The buyer cancelled it, or another payment came first (in its chain of presses, for its schedule's period, or for
+    // the thing: another start, or a schedule other than its own): the money will be owed back when it arrives
+    // (settlePaid's paidElsewhere), so the sale isn't going ahead, the host isn't told and its schedule doesn't move or start.
+    if (cancelledByBuyer(c) || (await paidElsewhere(ctx, c))) return { outcome: 'processing' as const }
+    await scheduleProcessing(ctx, { ...c, ...patch }, now)
+    await notifyHost(ctx, { ...c, ...patch }, 'onProcessing', { paymentRef: patch.paymentRef ?? null, amountCents: c.amountCents }, now)
+    return { outcome: 'processing' as const, ...(await closeChain(ctx, c, now)) }
   },
 })
 
@@ -459,9 +413,6 @@ export const abandon = mutation({
   },
 })
 
-/** How long a PayPal capture's claim keeps the buyer from cancelling; after that it is stale (the capture died). */
-export const CAPTURE_CLAIM_MS = 5 * 60_000
-
 /**
  * The buyer closed a checkout they started (Edit on the app's page): abandoned now rather than when it
  * expires, and the start it took from their own rate limit (`giveBack`, the per-payer key) handed
@@ -532,54 +483,6 @@ export const recordFee = mutation({
   },
 })
 
-/**
- * Whether the thing this checkout pays for was already paid: by the charge it retries, by another
- * retry of it, or (a schedule's) by any other payment for the same schedule and period.
- */
-async function paidElsewhere(ctx: MutationCtx, c: Doc<'checkouts'>): Promise<boolean> {
-  const rootId = c.retryOf ?? c._id
-  const isPaid = (x: Doc<'checkouts'> | null) => !!x && x._id !== c._id && (x.status === 'paid' || x.status === 'processing')
-  if (c.retryOf && isPaid(await ctx.db.get(c.retryOf))) return true
-  if (await paidInChain(ctx, c)) return true
-  const siblings = await ctx.db
-    .query('checkouts')
-    .withIndex('by_retryOf', (q) => q.eq('retryOf', rootId))
-    .take(50)
-  if (siblings.some(isPaid)) return true
-  return !!c.scheduleId && !!c.schedulePeriod && (await periodPaid(ctx, c.scheduleId, c.schedulePeriod, c._id))
-}
-
-/**
- * A press that replaced another closed it as the buyer's cancel does (closedBy 'press'), but the two are one attempt to
- * pay for one thing: a payment on the replaced one is still the attempt's, and the chain decides which pays (paidInChain).
- * One the buyer cancelled themselves (Edit) stays cancelled even when a later press names it.
- */
-const cancelledByBuyer = (c: Doc<'checkouts'>) => c.cancelledByBuyerAt !== undefined && c.closedBy !== 'press'
-
-/**
- * The other checkouts linked to c by presses (replacedBy, either way): one attempt to pay for one thing, of which the
- * first payment to settle is the one paid. createForRef links only checkouts of one app, ref and purpose. Off-session
- * charges are never replaced.
- */
-async function chainOf(ctx: QueryCtx, c: Doc<'checkouts'>): Promise<Doc<'checkouts'>[]> {
-  if (c.kind !== 'hosted' && c.kind !== 'onPage') return []
-  const seen = new Map<string, Doc<'checkouts'>>([[c._id, c]])
-  const todo: Doc<'checkouts'>[] = [c]
-  for (let x = todo.pop(); x && seen.size < MAX_CHAIN; x = todo.pop()) {
-    const next = x.replacedBy ? await ctx.db.get(x.replacedBy) : null
-    const before = await ctx.db
-      .query('checkouts')
-      .withIndex('by_replacedBy', (q) => q.eq('replacedBy', x._id))
-      .take(MAX_CHAIN)
-    for (const y of next ? [next, ...before] : before) {
-      if (seen.has(y._id)) continue
-      seen.set(y._id, y)
-      todo.push(y)
-    }
-  }
-  return [...seen.values()].filter((x) => x._id !== c._id)
-}
-
 /** How another checkout in a checkout's chain of presses stands when it was paid or is being paid by bank; null when none was. */
 export const chainPaid = query({
   args: { id: v.string() },
@@ -591,42 +494,6 @@ export const chainPaid = query({
     return paid?.status === 'paid' || paid?.status === 'processing' ? paid.status : null
   },
 })
-
-/** Whether another checkout in c's chain of presses was paid, or is being paid by bank. */
-async function paidInChain(ctx: QueryCtx, c: Doc<'checkouts'>): Promise<boolean> {
-  return (await chainOf(ctx, c)).some(counts)
-}
-
-/**
- * A payment that came first in its chain: paid, or a bank payment on its way that was told to the app. One on a checkout
- * the chain or the buyer had closed is owed back when it arrives, so it never counts, even while it is processing.
- */
-const counts = (x: Doc<'checkouts'>) => (x.status === 'paid' || x.status === 'processing') && x.closedBy !== 'chain' && !cancelledByBuyer(x)
-
-/**
- * c's payment came first in its chain of presses: the others still open are closed, so the buyer's other tab can't pay
- * them (a payment that comes anyway is owed back). A starting schedule of theirs ends without telling the app, as for a
- * replaced one. One a PayPal capture holds right now is left to settle, and is owed back. Returns the ids closed, for the
- * client to close at the processor too (none: nothing).
- */
-async function closeChain(ctx: MutationCtx, c: Doc<'checkouts'>, now: number): Promise<{ closed?: string[] }> {
-  const open = (await chainOf(ctx, c)).filter((x) => (x.status === 'created' || x.status === 'pending') && !(x.captureClaimedAt !== undefined && now - x.captureClaimedAt < CAPTURE_CLAIM_MS))
-  for (const x of open) {
-    await ctx.db.patch(x._id, { status: 'abandoned', settledAt: now, closedBy: 'chain' })
-    await scheduleAbandoned(ctx, x, now, { quiet: true })
-  }
-  return open.length ? { closed: open.map((x) => x._id) } : {}
-}
-
-/** Whether a payment other than `except` paid (or is paying, by bank) a schedule's period. */
-async function periodPaid(ctx: QueryCtx, scheduleId: Id<'schedules'>, period: string, except?: Id<'checkouts'>): Promise<boolean> {
-  const samePeriod = await ctx.db
-    .query('checkouts')
-    .withIndex('by_scheduleId', (q) => q.eq('scheduleId', scheduleId))
-    .filter((q) => q.eq(q.field('schedulePeriod'), period))
-    .take(100)
-  return samePeriod.some((x) => x._id !== except && (x.status === 'paid' || x.status === 'processing'))
-}
 
 async function markDeclined(ctx: MutationCtx, paymentMethodId: string, reason: string, now: number) {
   const row = await findSavedMethod(ctx, paymentMethodId)
@@ -781,21 +648,68 @@ export const createdSince = query({
   },
 })
 
-/** Not-final checkouts for sweep: every created/pending/processing row not handed to a person, oldest expiry first. */
+/**
+ * Waiting checkouts for sweep: every created or pending row not handed to a person, oldest expiry first. Off-session
+ * charges (which never expire) are offSessionDue's, and processing ones processingDue's, so rows waiting for their
+ * time can't crowd them out.
+ */
 export const due = query({
   args: { limit: v.number() },
   returns: v.array(checkoutView),
   handler: async (ctx, { limit }) => {
     const out: Doc<'checkouts'>[] = []
-    for (const status of ['created', 'pending', 'processing'] as const) {
+    for (const status of ['created', 'pending'] as const) {
       out.push(
         ...(await ctx.db
           .query('checkouts')
           .withIndex('by_status_parked_expiresAt', (q) => q.eq('status', status).eq('parkedAt', undefined))
+          .filter((q) => q.neq(q.field('kind'), 'offSession'))
           .take(limit)),
       )
     }
     return out.map(view)
+  },
+})
+
+/** Off-session charges still waiting, not handed to a person, last tried before `before` (never tried first, oldest first): the sweep tries those gone quiet again. */
+export const offSessionDue = query({
+  args: { before: v.number(), limit: v.number() },
+  returns: v.array(checkoutView),
+  handler: async (ctx, { before, limit }) => {
+    const out: Doc<'checkouts'>[] = []
+    for (const status of ['created', 'pending'] as const) {
+      out.push(
+        ...(await ctx.db
+          .query('checkouts')
+          .withIndex('by_kind_status_parked_lastTriedAt', (q) => q.eq('kind', 'offSession').eq('status', status).eq('parkedAt', undefined).lt('lastTriedAt', before))
+          .take(limit)),
+      )
+    }
+    return out.map(view)
+  },
+})
+
+/** One app's payments on their way (processing) not looked at since `before`, longest first, for the sweep to read again. */
+export const processingDue = query({
+  args: { app: v.string(), before: v.number(), limit: v.number() },
+  returns: v.array(checkoutView),
+  handler: async (ctx, { app, before, limit }) => {
+    const rows = await ctx.db
+      .query('checkouts')
+      .withIndex('by_app_status_lastCheckedAt', (q) => q.eq('app', app).eq('status', 'processing').lt('lastCheckedAt', before))
+      .take(limit)
+    return rows.map(view)
+  },
+})
+
+/** The sweep is about to read a processing checkout again: noted first, so one whose read fails leaves processingDue's range too. */
+export const noteChecked = mutation({
+  args: { id: v.string(), now: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { id, now }) => {
+    const c = await loadCheckout(ctx, id)
+    if (c.status === 'processing') await ctx.db.patch(c._id, { lastCheckedAt: now })
+    return null
   },
 })
 

@@ -740,7 +740,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           id: string;
           method?: "card" | "ach" | "paypal";
-          now?: number;
+          now: number;
           paymentRef?: string;
         },
         | { closed?: Array<string>; outcome: "processing" }
@@ -771,11 +771,118 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         number,
         Name
       >;
+      noteChecked: FunctionReference<
+        "mutation",
+        "internal",
+        { id: string; now: number },
+        null,
+        Name
+      >;
       noteError: FunctionReference<
         "mutation",
         "internal",
         { error: string; id: string; paypalDeclinedAt?: number },
         null,
+        Name
+      >;
+      offSessionDue: FunctionReference<
+        "query",
+        "internal",
+        { before: number; limit: number },
+        Array<{
+          amountCents: number;
+          app: string;
+          cancelUrl: string;
+          chargeAttempts: number;
+          chargeKey: string | null;
+          context: any;
+          createdAt: number;
+          declineCode: string | null;
+          declineKind: "hard" | "soft" | "insufficient_funds" | null;
+          description: string;
+          disputed: boolean;
+          expiresAt: number;
+          id: string;
+          kind: "hosted" | "offSession" | "onSession" | "onPage";
+          lastError: string | null;
+          lastTriedAt: number | null;
+          method: "card" | "ach" | "paypal";
+          paidCents: number | null;
+          payer: { email: string; name?: string };
+          paymentMethodId: string | null;
+          paymentRef: string | null;
+          paypalDeclinedAt: number | null;
+          processor: "stripe" | "paypal";
+          processorCheckoutId: string | null;
+          processorFeeCents: number | null;
+          purpose: string;
+          ref: { id: string; type: string };
+          refundedCents: number;
+          retryOf: string | null;
+          returnUrl: string;
+          scheduleId: string | null;
+          schedulePeriod: string | null;
+          settledAt: number | null;
+          status:
+            | "created"
+            | "pending"
+            | "processing"
+            | "paid"
+            | "failed"
+            | "abandoned"
+            | "refund_needed";
+          stripeCustomerId: string | null;
+        }>,
+        Name
+      >;
+      processingDue: FunctionReference<
+        "query",
+        "internal",
+        { app: string; before: number; limit: number },
+        Array<{
+          amountCents: number;
+          app: string;
+          cancelUrl: string;
+          chargeAttempts: number;
+          chargeKey: string | null;
+          context: any;
+          createdAt: number;
+          declineCode: string | null;
+          declineKind: "hard" | "soft" | "insufficient_funds" | null;
+          description: string;
+          disputed: boolean;
+          expiresAt: number;
+          id: string;
+          kind: "hosted" | "offSession" | "onSession" | "onPage";
+          lastError: string | null;
+          lastTriedAt: number | null;
+          method: "card" | "ach" | "paypal";
+          paidCents: number | null;
+          payer: { email: string; name?: string };
+          paymentMethodId: string | null;
+          paymentRef: string | null;
+          paypalDeclinedAt: number | null;
+          processor: "stripe" | "paypal";
+          processorCheckoutId: string | null;
+          processorFeeCents: number | null;
+          purpose: string;
+          ref: { id: string; type: string };
+          refundedCents: number;
+          retryOf: string | null;
+          returnUrl: string;
+          scheduleId: string | null;
+          schedulePeriod: string | null;
+          settledAt: number | null;
+          status:
+            | "created"
+            | "pending"
+            | "processing"
+            | "paid"
+            | "failed"
+            | "abandoned"
+            | "refund_needed";
+          stripeCustomerId: string | null;
+        }>,
         Name
       >;
       recordFee: FunctionReference<
@@ -1016,6 +1123,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         } | null,
         Name
       >;
+      ownedMethod: FunctionReference<
+        "query",
+        "internal",
+        {
+          app: string;
+          owner: { id: string; type: string };
+          stripePaymentMethodId: string;
+        },
+        | { kind: "card" | "ach"; state: "owned" }
+        | { state: "removed" | "not_theirs" },
+        Name
+      >;
       paypalCustomer: FunctionReference<
         "query",
         "internal",
@@ -1212,7 +1331,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | "status_differs"
               | "dispute"
               | "callback_failed"
-              | "charge_unknown";
+              | "charge_unknown"
+              | "schedule_error"
+              | "webhook_refused";
             openedAt: number;
             paymentRef: string | null;
             processor: "stripe" | "paypal";
@@ -1288,13 +1409,22 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "status_differs"
             | "dispute"
             | "callback_failed"
-            | "charge_unknown";
+            | "charge_unknown"
+            | "schedule_error"
+            | "webhook_refused";
           openedAt: number;
           paymentRef: string | null;
           processor: "stripe" | "paypal";
           reportedAt: number | null;
           resolvedAt: number | null;
         }>,
+        Name
+      >;
+      webhookRefused: FunctionReference<
+        "mutation",
+        "internal",
+        { detail: string; now: number; processor: "stripe" | "paypal" },
+        boolean,
         Name
       >;
     };
@@ -1645,6 +1775,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
+      chargeNotMade: FunctionReference<
+        "mutation",
+        "internal",
+        { app: string; error: string; id: string; now: number },
+        null,
+        Name
+      >;
       claim: FunctionReference<
         "mutation",
         "internal",
@@ -1680,6 +1817,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           context?: any;
           description: string;
+          firstChargeAsked?: number;
           firstChargeAt: number;
           hourUTC: number;
           method: "card" | "ach" | "paypal";
@@ -1692,7 +1830,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           ref: { id: string; type: string };
           retryDays: Array<number>;
         },
-        string,
+        { created: boolean; id: string; lastCheckoutId: string | null },
         Name
       >;
       discard: FunctionReference<

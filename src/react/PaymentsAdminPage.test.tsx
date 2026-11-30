@@ -205,6 +205,21 @@ test('a charge with an unknown outcome can be retried or given up; errors stay b
   expect(within(row).queryByRole('alert')).toBeNull()
 })
 
+test('a PayPal charge PayPal’s search can’t rule out can be given up anyway, once the admin looked in PayPal', async () => {
+  const { ConvexError } = await import('convex/values')
+  calls.giveUpCharge.mockRejectedValueOnce(new ConvexError({ code: 'search_incomplete', message: 'PayPal has too many payments around this charge. Look for it in PayPal before giving it up.' }))
+  render(<PaymentsAdminPage api={api} />)
+  const row = rowOf(screen.getByText('Stripe didn’t answer three times.'))
+  expect(within(row).queryByRole('button', { name: 'Give up anyway' })).toBeNull()
+  fireEvent.click(within(row).getByRole('button', { name: 'Give up' }))
+  fireEvent.click(within(row).getByRole('button', { name: 'Give up on this charge?' }))
+  await waitFor(() => expect(within(row).getByRole('alert').textContent).toContain('Look for it in PayPal'))
+  fireEvent.click(within(row).getByRole('button', { name: 'Give up anyway' }))
+  fireEvent.click(within(row).getByRole('button', { name: 'Not in PayPal: give up?' }))
+  await waitFor(() => expect(calls.giveUpCharge).toHaveBeenLastCalledWith({ checkoutId: 'c2', force: true }))
+  await waitFor(() => expect(within(row).queryByRole('button', { name: 'Give up anyway' })).toBeNull())
+})
+
 /** The app's question: asked only when a refund takes everything left. */
 const relistQuestion = (c: CheckoutSummary, cents: number, left: number): RefundQuestion | null =>
   cents === left

@@ -1,13 +1,13 @@
 // Schedules against the fake processors: starting from a saved method or with a first payment that
 // saves it (Stripe card and bank, PayPal card and account), the hourly run charging each period once,
-// refusals retried then lapsing, hard declines lapsing at once, insufficient funds waiting for a
-// payday, changes (amount, method, day, pause, resume, cancel), and a method removed at the processor.
+// refusals retried then lapsing, hard declines lapsing at once, changes (amount, method, day, pause, resume, cancel), and a method removed at the processor.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { defined } from '../testing/app.js'
+import { app, defined } from '../testing/app.js'
 import { fakePaypal, type FakePaypal } from '../testing/fakePaypal.js'
 import { fakeStripe, type FakeMethodBehaviour, type FakeStripe } from '../testing/fakeStripe.js'
 
 const { api, internal, createTest } = defined
+const pay = app.components.payments
 let stripe: FakeStripe
 let pp: FakePaypal
 const DAY = 24 * 60 * 60 * 1000
@@ -47,7 +47,7 @@ function setup() {
     await t.action(internal.paymentsWorker.schedules, {})
     await settle()
   }
-  const start = async (pm: string, o: { amountCents?: number; firstChargeAt?: number; anchorDay?: number } = {}) => {
+  const start = async (pm: string, o: { amountCents?: number; firstChargeAt?: number; anchorDay?: number; gift?: string } = {}) => {
     const r = await t.mutation(api.monthly.start, { donor: 'd1', paymentMethodId: pm, ...o })
     await settle()
     return r
@@ -131,13 +131,37 @@ describe('a schedule on a saved method', () => {
     expect(await calls('scheduleFailed')).toMatchObject([{ attempt: 1, final: true, declineKind: 'hard', declineCode: 'lost_card', nextRetryAt: null }])
   })
 
-  test('insufficient funds waits for the 1st or 15th when one comes soon after the regular retry', async () => {
-    const { calls, saved, start } = setup()
-    vi.setSystemTime(new Date('2030-03-10T12:00:00Z'))
+  test('insufficient funds is retried 3, 5 and 7 days after the first refusal, like any other', async () => {
+    const { calls, saved, start, runAt, charges } = setup()
+    vi.setSystemTime(new Date('2030-03-01T12:00:00Z'))
+    const failedAt = at('2030-03-08T15:00:00Z')
     const poor = await saved('d1', 'insufficient')
-    await start(poor)
-    // Refused on the 10th: three days on is the 13th, so the retry waits for the 15th at the charge hour.
-    expect(await calls('scheduleFailed')).toMatchObject([{ declineKind: 'insufficient_funds', declineCode: 'insufficient_funds', nextRetryAt: at('2030-03-15T15:00:00Z') }])
+    await start(poor, { firstChargeAt: failedAt })
+    await runAt(failedAt)
+    for (const d of [3, 5, 7]) await runAt(failedAt + d * DAY + 60_000)
+    await runAt(failedAt + 7 * DAY + 2 * 60 * 60_000)
+    expect(charges()).toHaveLength(4)
+    expect((await calls('scheduleFailed')).map((c) => [c.declineKind, c.attempt, c.nextRetryAt])).toEqual([
+      ['insufficient_funds', 1, failedAt + 3 * DAY],
+      ['insufficient_funds', 2, failedAt + 5 * DAY],
+      ['insufficient_funds', 3, failedAt + 7 * DAY],
+      ['insufficient_funds', 4, null],
+    ])
+  })
+
+  test('a retry whose day has passed (the worker didn’t run) is made at least an hour later, not at once', async () => {
+    const { calls, schedule, saved, runAt, start, charges } = setup()
+    const pm = await saved()
+    const { scheduleId } = await start(pm)
+    stripe.setBehaviour(pm, 'decline')
+    await runAt('2030-02-01T15:05:00Z')
+    const failedAt = at('2030-02-01T15:05:00Z')
+    const late = failedAt + 6 * DAY
+    await runAt(late)
+    expect(await schedule(scheduleId)).toMatchObject({ status: 'past_due', failures: 2, nextChargeAt: late + 60 * 60_000 })
+    expect((await calls('scheduleFailed'))[1]).toMatchObject({ attempt: 2, nextRetryAt: late + 60 * 60_000 })
+    await runAt(late + 30 * 60_000)
+    expect(charges()).toHaveLength(3)
   })
 
   test('a new method on a schedule being retried charges the refused period at once', async () => {
@@ -246,6 +270,20 @@ describe('a schedule on a saved method', () => {
     await expect(t.action(api.monthly.changeMethod, { scheduleId })).rejects.toThrow(/one new method/)
   })
 
+  test('changeScheduleMethod keeps the agreement the payer approved on PayPal’s page, read from the setup token', async () => {
+    const { t, saved, start } = setup()
+    const { scheduleId } = await start(await saved())
+    const pattern = async (recurring: boolean) => {
+      const { setupTokenId } = await t.action(api.monthly.paypalSetup, { donor: 'd1', kind: 'paypal', recurring })
+      pp.approveSetup(setupTokenId, { paypalEmail: 'd1@example.org' })
+      const view = await t.action(api.monthly.changeMethod, { scheduleId, paypalSetupTokenId: setupTokenId })
+      const tokenId = view.paymentMethodId!.replace('paypal:', '')
+      return (await t.run(async (ctx) => await ctx.runQuery(pay.customers.paypalMethod, { paymentTokenId: tokenId })))?.method.usagePattern
+    }
+    expect(await pattern(false)).toBe('UNSCHEDULED_POSTPAID')
+    expect(await pattern(true)).toBe('RECURRING_PREPAID')
+  })
+
   test('a method in use can’t be removed; one detached at Stripe cancels its schedules', async () => {
     const { t, calls, schedule, saved, start } = setup()
     const pm = await saved()
@@ -258,6 +296,82 @@ describe('a schedule on a saved method', () => {
     // A method this library never saved isn't its business.
     const other = await t.fetch('/stripe/webhook', await stripe.detach(stripe.strayMethod()))
     expect(await other.text()).toBe('foreign')
+  })
+
+  test('one live schedule per thing: startSchedule again with the same fields gives the same schedule and charges once; other fields are refused', async () => {
+    const { t, saved, start, charges, calls } = setup()
+    const pm = await saved()
+    const first = await start(pm)
+    expect(await start(pm)).toEqual(first)
+    expect(charges()).toHaveLength(1)
+    expect(await t.query(api.monthly.list, { donor: 'd1' })).toHaveLength(1)
+    await expect(start(pm, { amountCents: 3000 })).rejects.toThrow('This already has a schedule. Change or cancel that one instead.')
+    expect(charges()).toHaveLength(1)
+    expect(await calls('scheduleCharged')).toHaveLength(1)
+  })
+
+  test('one live schedule per thing: a repeat start matches only with the same first charge time, and one left out is now whenever the repeat comes', async () => {
+    const { saved, start } = setup()
+    const pm = await saved()
+    const march = at('2030-03-01T15:00:00Z')
+    const later = await start(pm, { firstChargeAt: march, gift: 'g1' })
+    vi.setSystemTime(at('2030-01-01T12:01:00Z'))
+    expect(await start(pm, { firstChargeAt: march, gift: 'g1' })).toEqual(later)
+    const refused = 'This already has a schedule. Change or cancel that one instead.'
+    await expect(start(pm, { firstChargeAt: at('2030-04-01T15:00:00Z'), gift: 'g1' })).rejects.toThrow(refused)
+    await expect(start(pm, { gift: 'g1' })).rejects.toThrow(refused)
+    const now = await start(pm, { gift: 'g2' })
+    vi.setSystemTime(at('2030-01-01T12:02:00Z'))
+    expect(await start(pm, { gift: 'g2' })).toEqual(now)
+    await expect(start(pm, { firstChargeAt: march, gift: 'g2' })).rejects.toThrow(refused)
+  })
+
+  test('one live schedule per thing: a schedule on a saved method refuses a first-payment start for the same thing until it is cancelled', async () => {
+    const { t, saved, start, charges } = setup()
+    const pm = await saved()
+    const { scheduleId } = await start(pm)
+    await expect(t.action(api.monthly.startCheckout, { donor: 'd1', processor: 'stripe', method: 'card' })).rejects.toThrow('This is already paid.')
+    expect(await t.query(api.monthly.list, { donor: 'd1' })).toHaveLength(1)
+    await t.mutation(api.monthly.cancel, { scheduleId, reason: 'Moving away' })
+    const again = await start(pm, { amountCents: 3000 })
+    expect(again.scheduleId).not.toBe(scheduleId)
+    expect(charges()).toHaveLength(2)
+  })
+
+  test('one live schedule per thing: a lapsed schedule frees the thing, and can’t start again once another schedule has it', async () => {
+    const { t, saved, start, runAt, schedule } = setup()
+    const pm = await saved()
+    const first = await start(pm)
+    stripe.setBehaviour(pm, 'lost')
+    await runAt('2030-02-01T15:05:00Z')
+    expect(await schedule(first.scheduleId)).toMatchObject({ status: 'lapsed' })
+    const other = await saved()
+    const again = await start(other, { amountCents: 3000 })
+    expect(again.scheduleId).not.toBe(first.scheduleId)
+    await expect(t.mutation(api.monthly.resume, { scheduleId: first.scheduleId })).rejects.toThrow('This is paid another way now (a new schedule or payment), so this schedule can’t start again.')
+    await expect(t.mutation(api.monthly.update, { scheduleId: first.scheduleId, paymentMethodId: other })).rejects.toThrow(
+      'This is paid another way now (a new schedule or payment), so this schedule can’t start again.',
+    )
+    expect(await schedule(first.scheduleId)).toMatchObject({ status: 'lapsed' })
+  })
+
+  test('one payment per thing: startSchedule is refused while a first-payment checkout for the thing is open', async () => {
+    const { t, saved, start, charges } = setup()
+    const pm = await saved()
+    await t.action(api.monthly.startCheckout, { donor: 'd1', processor: 'stripe', method: 'card' })
+    await expect(start(pm)).rejects.toThrow('A payment for this is already open on another page. Finish it there, or close it first.')
+    expect(charges()).toHaveLength(0)
+  })
+
+  test('one payment per thing: startSchedule is refused for a thing a one-off already paid', async () => {
+    const { t, saved, start, status, charges } = setup()
+    const oneOff = await t.action(api.give.onPage, { processor: 'stripe', method: 'card', gift: 'g1' })
+    await t.fetch('/stripe/webhook', await stripe.confirm((await status(oneOff.checkoutId)).processorCheckoutId!))
+    expect((await status(oneOff.checkoutId)).status).toBe('paid')
+    const pm = await saved()
+    const before = charges().length
+    await expect(start(pm, { gift: 'g1' })).rejects.toThrow('This is already paid.')
+    expect(charges()).toHaveLength(before)
   })
 
   test('a bank debit that bounces after the schedule moved on takes it back to that period', async () => {
@@ -639,14 +753,14 @@ describe('startOnPage: one ref for the whole attempt, one-off or monthly', () =>
     expect((await status(first.checkoutId)).status).toBe('paid')
     expect(await press(t, { monthly: true })).toMatchObject({ reused: false })
   })
-  test('one payment per thing: a lapsed schedule can start again (resume, a new method), so its paid first payment still refuses a new start', async () => {
+  test('one payment per thing: a lapsed schedule frees the thing, so its paid first payment no longer refuses a new start', async () => {
     const { t, schedule, status, runAt } = setup()
     const first = await press(t, { monthly: true })
     await t.fetch('/stripe/webhook', await stripe.confirm((await status(first.checkoutId)).processorCheckoutId!))
     stripe.setBehaviour((await schedule(first.scheduleId!)).paymentMethodId!, 'lost')
     await runAt('2030-02-01T15:05:00Z')
     expect(await schedule(first.scheduleId!)).toMatchObject({ status: 'lapsed' })
-    await expect(press(t, { monthly: true })).rejects.toThrow('This is already paid.')
+    expect(await press(t, { monthly: true })).toMatchObject({ reused: false, scheduleId: expect.any(String) })
   })
 })
 
@@ -921,6 +1035,63 @@ describe('one payment per period', () => {
     expect(await s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })).toEqual({ status: 'failed' })
     expect(await s.schedule(scheduleId)).toMatchObject({ status: 'past_due', period: '2030-02' })
   })
+
+  test('PayPal, no order id: a search PayPal refuses (403) is not taken as nothing paid; the admin is told to look in PayPal', async () => {
+    const s = setup()
+    const { checkoutId } = await paypalSchedule(s)
+    pp.enableSearch(false)
+    vi.setSystemTime((await s.status(checkoutId)).lastTriedAt! + 4 * 60 * 60_000)
+    await expect(s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })).rejects.toThrow(/Transaction Search.*Look for it in PayPal/)
+    expect(await s.status(checkoutId)).toMatchObject({ status: 'pending' })
+  })
+
+  test('PayPal, no order id: an admin who looked in PayPal may give up anyway (force) when the search can’t be complete; the reason names them', async () => {
+    const s = setup()
+    const { scheduleId, checkoutId } = await paypalSchedule(s)
+    pp.enableSearch(false)
+    vi.setSystemTime((await s.status(checkoutId)).lastTriedAt! + 4 * 60 * 60_000)
+    await expect(s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })).rejects.toThrow(/search_incomplete/)
+    expect(await s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId, force: true })).toEqual({ status: 'failed' })
+    expect(await s.status(checkoutId)).toMatchObject({
+      status: 'failed',
+      lastError: expect.stringMatching(/^Given up by Bo, without a complete PayPal search \(PayPal's Transaction Search isn't enabled/),
+    })
+    expect(await s.schedule(scheduleId)).toMatchObject({ status: 'past_due', period: '2030-02' })
+  })
+
+  test("PayPal, no order id: force doesn’t skip the three hours PayPal's search lags", async () => {
+    const s = setup()
+    const { checkoutId } = await paypalSchedule(s)
+    pp.enableSearch()
+    await expect(s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId, force: true })).rejects.toThrow(/PayPal can take up to three hours/)
+    expect(await s.status(checkoutId)).toMatchObject({ status: 'pending' })
+  })
+
+  test('PayPal, no order id: more pages than the search reads, or a charge older than the search reaches, is not taken as nothing paid', async () => {
+    const s = setup()
+    const { checkoutId } = await paypalSchedule(s)
+    const triedAt = (await s.status(checkoutId)).lastTriedAt!
+    pp.enableSearch()
+    pp.searchPageSize(1)
+    for (let i = 0; i < 25; i++) pp.addActivity({ at: triedAt - 60_000, cents: 100 + i })
+    vi.setSystemTime(triedAt + 4 * 60 * 60_000)
+    await expect(s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })).rejects.toThrow(/too many.*Look for it in PayPal/)
+    pp.searchPageSize(500)
+    vi.setSystemTime(triedAt + 32 * 24 * 60 * 60_000)
+    await expect(s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })).rejects.toThrow(/older than.*Look for it in PayPal/)
+    expect(await s.status(checkoutId)).toMatchObject({ status: 'pending' })
+  })
+
+  test('PayPal, no order id: the search covers only from the charge to an hour after its last try', async () => {
+    const s = setup()
+    const { checkoutId } = await paypalSchedule(s)
+    const c = await s.status(checkoutId)
+    pp.enableSearch()
+    vi.setSystemTime(c.lastTriedAt! + 5 * 60 * 60_000)
+    await s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })
+    const search = pp.calls.filter((x) => x.path === '/v1/reporting/transactions').map((x) => [Date.parse(x.query.get('start_date')!), Date.parse(x.query.get('end_date')!)])
+    expect(search).toEqual([[Math.floor((c.createdAt - 5 * 60_000) / 1000) * 1000, Math.floor((c.lastTriedAt! + 60 * 60_000) / 1000) * 1000]])
+  })
 })
 
 describe('a first payment after its checkout closed', () => {
@@ -946,6 +1117,26 @@ describe('a first payment after its checkout closed', () => {
     expect((await calls('scheduleChanged')).map((c) => c.changes)).toEqual([['not_started'], ['started']])
     expect(await calls('scheduleCharged')).toMatchObject([{ first: true, period: '2030-01' }])
   })
+
+  test('expired, and its debit arrives after another schedule took the thing: the expired schedule stays ended and the money is owed back', async () => {
+    const { t, calls, schedule, status, saved, start } = setup()
+    const first = await t.action(api.monthly.startCheckout, { donor: 'd1', processor: 'stripe', method: 'ach' })
+    const session = (await status(first.checkoutId)).processorCheckoutId!
+    await t.fetch('/stripe/webhook', await stripe.expire(session))
+    expect(await schedule(first.scheduleId)).toMatchObject({ status: 'cancelled' })
+    const second = await start(await saved())
+    expect(await schedule(second.scheduleId)).toMatchObject({ status: 'active' })
+    await t.fetch('/stripe/webhook', await stripe.pay(session))
+    expect(await status(first.checkoutId)).toMatchObject({ status: 'processing' })
+    expect(await schedule(first.scheduleId)).toMatchObject({ status: 'cancelled' })
+    expect(await calls('onProcessing')).toEqual([])
+    await t.fetch('/stripe/webhook', await stripe.settleBank(session, true))
+    expect(await status(first.checkoutId)).toMatchObject({ status: 'refund_needed' })
+    expect(await schedule(first.scheduleId)).toMatchObject({ status: 'cancelled' })
+    expect(await schedule(second.scheduleId)).toMatchObject({ status: 'active' })
+    expect((await calls('scheduleChanged')).map((c) => c.changes)).toEqual([['not_started']])
+    expect(await calls('onRefundNeeded')).toMatchObject([{ checkoutId: first.checkoutId, reason: 'This was already paid by another payment.' }])
+  })
 })
 
 describe('a pause and a charge already on its way', () => {
@@ -963,5 +1154,44 @@ describe('a pause and a charge already on its way', () => {
     stripe.setBehaviour(bank, 'ok')
     await runAt('2030-01-08T15:05:00Z')
     expect(stripe.calls.filter((c) => c.method === 'POST' && c.path === '/v1/payment_intents')).toHaveLength(1)
+  })
+})
+
+describe('a schedule the worker can’t charge', () => {
+  test('its stored context no longer fits the validator: an issue opens, it waits an hour then a day, and the schedules behind it are still charged', async () => {
+    const { t, saved, start, runAt, charges, schedule } = setup()
+    const pm = await saved()
+    const stuck = await t.run(
+      async (ctx) =>
+        await ctx.runMutation(pay.schedules.create, {
+          app: 'test',
+          owner: { type: 'donor', id: 'd1' },
+          ref: { type: 'monthly', id: 'old' },
+          purpose: 'donation',
+          description: 'Monthly gift',
+          payer: { email: 'd1@example.org' },
+          processor: 'stripe',
+          method: 'card',
+          paymentMethodId: pm,
+          amountCents: 2500,
+          anchorDay: 1,
+          hourUTC: 15,
+          retryDays: [3, 5, 7],
+          firstChargeAt: at('2030-02-01T15:00:00Z'),
+          callbacks: {},
+          context: { retiredField: true },
+          now: Date.now(),
+        }),
+    )
+    await start(pm)
+    const issues = async () => (await t.run(async (ctx) => await ctx.runQuery(pay.issues.list, { open: true, paginationOpts: { numItems: 10, cursor: null } }))).page
+    await runAt('2030-02-01T15:05:00Z')
+    expect(charges()).toHaveLength(2)
+    expect(await schedule(stuck.id)).toMatchObject({ status: 'active', period: '2030-02', nextChargeAt: at('2030-02-01T16:05:00Z') })
+    expect(await issues()).toMatchObject([{ kind: 'schedule_error', key: `schedule:${stuck.id}`, detail: expect.stringContaining('2030-02') }])
+    await runAt('2030-02-01T16:05:00Z')
+    expect(await schedule(stuck.id)).toMatchObject({ nextChargeAt: at('2030-02-02T16:05:00Z') })
+    expect(await issues()).toHaveLength(1)
+    expect(charges()).toHaveLength(2)
   })
 })

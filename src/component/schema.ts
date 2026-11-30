@@ -81,6 +81,8 @@ export const issueKind = v.union(
   v.literal('dispute'),
   v.literal('callback_failed'),
   v.literal('charge_unknown'),
+  v.literal('schedule_error'),
+  v.literal('webhook_refused'),
 )
 
 export default defineSchema({
@@ -149,6 +151,13 @@ export default defineSchema({
      * payment of its chain of presses came first. A replaced one's payment still counts if it comes first; a chain-closed one's is owed back.
      */
     closedBy: v.optional(v.union(v.literal('press'), v.literal('chain'))),
+    /**
+     * failed by failStart: the processor couldn't make its checkout, or its answer was lost, so money may still be on its
+     * way. The only failed row a later "processing" may lift (markProcessing); a payment that failed at the processor stays failed.
+     */
+    startFailedAt: v.optional(v.number()),
+    /** processing: when it was last looked at (marked processing, or read again from the processor by the sweep, every six hours). */
+    lastCheckedAt: v.optional(v.number()),
     callbacks,
     /** Passed to every callback as it was given to start. */
     context: v.optional(v.any()),
@@ -168,8 +177,10 @@ export default defineSchema({
     .index('by_status_createdAt', ['status', 'createdAt'])
     .index('by_retryOf', ['retryOf'])
     .index('by_chargeKey', ['chargeKey'])
-    .index('by_scheduleId', ['scheduleId'])
-    .index('by_replacedBy', ['replacedBy']),
+    .index('by_scheduleId_period', ['scheduleId', 'schedulePeriod'])
+    .index('by_replacedBy', ['replacedBy'])
+    .index('by_app_status_lastCheckedAt', ['app', 'status', 'lastCheckedAt'])
+    .index('by_kind_status_parked_lastTriedAt', ['kind', 'status', 'parkedAt', 'lastTriedAt', 'createdAt']),
 
   /**
    * Repeating charges of a saved method (monthly gifts): the library charges each due one with an
@@ -194,6 +205,8 @@ export default defineSchema({
     /** Day of the month it is charged (1-28), at hourUTC. */
     anchorDay: v.number(),
     hourUTC: v.number(),
+    /** The first charge time startSchedule was given when it was later than the start (none: charged at the start), so a repeat start can be compared. */
+    firstChargeAsked: v.optional(v.number()),
     status: scheduleStatus,
     /** When the worker next acts on it: the period's charge, a retry, or the end of a pause. */
     nextChargeAt: v.number(),
@@ -212,6 +225,12 @@ export default defineSchema({
     firstFailedAt: v.optional(v.number()),
     lastCheckoutId: v.optional(v.id('checkouts')),
     lastError: v.optional(v.string()),
+    /**
+     * When the worker first couldn't make the period's charge (it threw before any checkout existed: a stored context
+     * that no longer fits, a method no longer saved): a schedule_error issue is open, and it is tried again an hour later,
+     * then daily. Cleared once a checkout is made for it.
+     */
+    chargeErrorAt: v.optional(v.number()),
     /** cancelled or lapsed: why, and who (cancelled through the API) or what (the processor). */
     endReason: v.optional(v.string()),
     endedBy: v.optional(v.string()),

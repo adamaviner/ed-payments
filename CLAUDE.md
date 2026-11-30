@@ -2,11 +2,13 @@
 
 Convex component + client that owns Earthdance's payment paths: Stripe and PayPal checkouts, saved
 methods charged off-session, on-session retries, webhooks, refunds, disputes, the nightly comparison.
-`README.md` has the design, the API, host set-up and releasing; `AGENTS.md` is the rules shipped to
+`README.md` has the design, host set-up and releasing, `docs/api.md` the API, `docs/upgrading.md` the upgrade notes
+(changes apps act on go under its "Unreleased"); `AGENTS.md` is the rules shipped to
 apps that use it. The plans it was built from are ed-schedule's `payments_library_plan.md` (v0.1) and
 the v0.2 plan ("own all payment paths, bids included").
 
-- `npm run check` before committing (build first; the example app typechecks through `dist`).
+- `npm run check` before committing (build first; the example app typechecks through `dist`). It runs `npm run knip`
+  (unused files, exports and dependencies; `knip.jsonc` names the Convex function modules as entries).
 - `npm run test:sandbox` with test keys (`ED_PAYMENTS_SANDBOX_ENV=<env file>`) after changing wire code.
 - After changing component functions or schema: `npm run build:codegen` and commit `src/component/_generated`.
 - Formatting is Prettier's (no semicolons, single quotes, 200 columns). Imports inside `src` use `.js` extensions.
@@ -30,22 +32,46 @@ the v0.2 plan ("own all payment paths, bids included").
 
 ## Where things are
 
-- Facade: `src/client/index.ts` (`Payments`); hosted checkouts: starting `src/client/hosted.ts` (re-exports the rest), settling `hostedSettle.ts`, the return page and `cancel` `hostedReturn.ts`, reuse and replacing `hostedReuse.ts`; refunds `src/client/refunds.ts` + `src/component/refunds.ts`; sweep `src/client/sweep.ts`
-- On-page presses and one payment per thing (replaces, reuse, chains): `hosted.ts` `begin` + `hostedReuse.ts` `reuseOrClose` / `reopen` + `src/component/checkouts.ts` `createForRef` / `chainOf` / `closeChain`; `startOnPage` in `src/client/schedules.ts`; the picker in `src/react/onPagePayment.tsx`
-- The PayPal button (script, press, capture, decline wording) for embedded, on-page and saving: `src/react/paypalButtons.tsx`; Stripe Payment Element: `src/react/stripe.tsx` `usePaymentElement`
+- Facade: `src/client/index.ts` (`Payments`; its doc blocks are the API docs, a module function behind one says "See Payments.x"; the client modules call each other directly, not through `Payments`); hosted checkouts: starting `src/client/hosted.ts` (re-exports the rest), settling `hostedSettle.ts`, the return page and `cancel` `hostedReturn.ts`, reuse and replacing `hostedReuse.ts`; refunds `src/client/refunds.ts` + `src/component/refunds.ts`; sweep `src/client/sweep.ts`
+- On-page presses and one payment per thing (replaces, reuse, chains): `hosted.ts` `start` / `beginScheduleFirst` (one `begin` behind both) + `hostedReuse.ts` `reuseOrClose` / `reopen` + `src/component/checkouts.ts` `createForRef` (the registered functions; helpers `paidForRef` / `openForRef` / `paidElsewhere` / `chainOf` / `closeChain` / `counts` in `src/component/chain.ts`); `startOnPage` in `src/client/schedules.ts`; the picker in `src/react/onPagePayment.tsx`
+- The PayPal button (script, press, capture, decline wording) for embedded, on-page and saving: `src/react/paypalButtons.tsx`; Stripe Payment Element: `src/react/usePaymentElement.ts` (mounting and in-place changes), the forms in `stripe.tsx`, Elements options and the Stripe.js types in `stripeElements.ts`, `useStripeSetupReturn` in `stripeSetupReturn.ts`
 - Quote and fees: `src/core/fees.ts`
-- Saved methods + off-session charges: `src/client/saved.ts`; PayPal vault: `src/client/paypalVault.ts`
+- Saved methods + off-session charges: `src/client/saved.ts` (`chargeNow`), recording one and which processor charges a method `src/client/offSession.ts` (`chargeOffSession`, `chargeTarget`); PayPal vault: `src/client/paypalVault.ts`
 - Monthly schedules: `src/component/schedules.ts` (the registered functions; helpers in `scheduleView.ts` the view, `scheduleHelpers.ts` host callbacks and restart, `schedulePeriods.ts` a period's checkout, payment, failure and retry, `scheduleMethod.ts` the saved method) + `src/client/schedules.ts` (charging)
-- Admin functions: `src/client/api.ts` (`adminApi` / `publicApi` / `worker`); admin page: `src/react/PaymentsAdminPage.tsx`
+- Admin functions: `src/client/adminApi.ts` (`adminApi`, built by area: `refundsAdmin`, `issuesAdmin`, `checkoutsAdmin`, `chargesAdmin`; who may: `admin` / `requester` / `stepUp`); `publicApi` / `worker` in `src/client/api.ts`; admin page: `src/react/PaymentsAdminPage.tsx`
+- Idempotency keys: refunds `core/keys.ts` `refundKey` (component and client both), off-session charges `chargeKey` "<app>:<key>",
+  schedule charges "schedule-<id>-<period>[-n]" (`src/component/schedules.ts` `claim`)
+- One schedule per thing: `src/component/scheduleHelpers.ts` `scheduleForThing`, used by `schedules.create`, `checkouts.createForRef`
+  and `paidElsewhere`; declines and their codes: `src/core/declines.ts` (`declineOf`, `stripeDecline`)
+- The sweep's scans: `checkouts.due` (waiting checkouts), `offSessionDue` (off-session charges by last try), `processingDue`
+  (payments on their way, every six hours); a schedule the worker can't charge: `schedules.chargeNotMade` (`schedule_error`)
 - Fakes: `src/testing/fake{Stripe,Paypal}.ts`; every route they answer and every webhook they make has a line in
   `src/testing/contract.test.ts` (`drift` in `src/testing/drift.ts`)
 
 ## Money invariants (tests must cover any change to them)
 
-- One payment per thing (an app's ref and purpose): a start (start, startScheduleCheckout, any ui) without replaces refuses a thing paid (not refunded in full) or on its way (a schedule's paid first payment stops counting once that schedule is cancelled: scheduleEnded), and takes its open checkout as replaces, decided in the transaction that would make the new one (checkouts.createForRef). Off-session charges and retries keep their own keys and don't count. Paying in parts is a purpose per part or a ref per part.
+- One payment per thing (an app's ref and purpose): a start (start, startScheduleCheckout, any ui) without replaces refuses a thing paid (not refunded in full) or on its way (a schedule's paid first payment stops counting once that schedule is cancelled or lapsed: scheduleEnded), and takes its open checkout as replaces, decided in the transaction that would make the new one (checkouts.createForRef). Off-session charges and retries keep their own keys and don't count. Paying in parts is a purpose per part or a ref per part.
 - A second payment for the same retry chain, the same schedule period OR the same chain of presses (replaces) settles as refund_needed. In a chain of presses the first payment to settle is the one paid, even on a replaced checkout, and the others are closed. The app's onPaid refusing a second payment is the backstop.
+- One live schedule per thing (app, ref, purpose): `startSchedule` again returns the thing's schedule when every field matches
+  and refuses otherwise; `start` and `startScheduleCheckout` count a schedule for the thing as paid, and `startSchedule` refuses a thing a
+  started payment paid (or is paying) or has open (`schedules.create`). A lapsed or cancelled one doesn't count; a lapsed one
+  starts again (resume, a new method) only while nothing else has the thing (`takenFromLapsed` in `chain.ts`).
+- A schedule's retries are the plain retry days after the period's first failure, for every decline kind: each later than the
+  one before, and never sooner than an hour from now (`failPeriod`), so a period is never charged twice within the hour.
+- A row the worker can't act on (a throw before a checkout exists, a processor 404) leaves the scanned range: pushed back with
+  an issue opened (`schedule_error`), or closed (an expired checkout gone at the processor), never only logged.
+- A processing payment is read again from the processor until it settles (the sweep, every six hours); only failStart's failed
+  rows (`startFailedAt`) may become processing, so a late "processing" never revives a payment that failed.
+- Webhook refusals are logged and raise an issue; nothing that affects money fails silently. A list read up to a page cap says
+  `truncated` or throws; a search that can't be complete (PayPal's give-up) refuses rather than reading as "nothing paid".
 - State flags are fields, never `lastError` text.
 - Index scans use cursors; a row that is skipped must leave the scanned range.
+
+## Errors
+
+- Payer-facing components show only ConvexError data (`payerMessage`); anything else is the component's fallback sentence, the error to `console.warn`. `adminMessage` (wire text parsed) is for admin pages only.
+- A host refuses a payer with `refuse(message, data?)` (`src/client/util.ts`, exported): the ConvexError those components show.
+- Server side: `serverErrorText` (`src/client/util.ts`, exported; `errorText` is its deprecated alias) for lastError, issues and logs; the component's `hostCallbackError` (`src/component/lib.ts`) for a host callback's throw.
 
 ## Releasing
 

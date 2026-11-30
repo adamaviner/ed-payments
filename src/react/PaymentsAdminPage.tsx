@@ -56,7 +56,8 @@ interface Shared {
   stepped: <R>(action: 'approve' | 'send', fn: () => Promise<R>) => Promise<R>
 }
 
-const isStepUp = (err: unknown) => err instanceof ConvexError && typeof err.data === 'object' && err.data !== null && (err.data as { code?: unknown }).code === 'step_up'
+const hasCode = (err: unknown, code: string) => err instanceof ConvexError && typeof err.data === 'object' && err.data !== null && (err.data as { code?: unknown }).code === code
+const isStepUp = (err: unknown) => hasCode(err, 'step_up')
 
 export function PaymentsAdminPage(props: PaymentsAdminPageProps) {
   // Left out rather than sent as undefined, so an app on Convex auth sends no `auth` at all.
@@ -111,6 +112,8 @@ const ISSUES: Record<PaymentIssue['kind'], string> = {
   dispute: 'Dispute',
   callback_failed: 'The app couldn’t record it',
   charge_unknown: 'Charge with an unknown outcome',
+  schedule_error: 'A schedule’s charge couldn’t be made',
+  webhook_refused: 'Webhook refused',
 }
 
 /** The app's notes on a refund, as "key: value" pairs. */
@@ -172,6 +175,51 @@ function OpenRefunds({ shared, refunds }: { shared: Shared; refunds: OpenRefund[
   )
 }
 
+/** What a refund is: the payment, the amount, why, and where it stands. */
+function RefundDetails({ refund, refLink }: { refund: OpenRefund; refLink: Shared['refLink'] }) {
+  const c = refund.checkout
+  return (
+    <div className="flex flex-wrap items-start gap-3">
+      {c ? <Payment checkout={c} refLink={refLink} /> : <div className="min-w-56 flex-1">A payment that is no longer here</div>}
+      <div className="w-40">
+        <span className="block font-medium">{dollars(refund.amountCents)}</span>
+        {c && c.paidCents !== null && <Muted>of {dollars(c.paidCents)} paid</Muted>}
+      </div>
+      <div className="min-w-48 flex-1">
+        <span className="block">{refund.reason}</span>
+        <Muted>
+          {STATUS[refund.status]}
+          {refund.origin === 'needed' && ' · the app couldn’t make the sale'}
+          {refund.requestedBy && ` · asked by ${refund.requestedBy}`}
+          {refund.approvedBy && ` · approved by ${refund.approvedBy}`} · {when(refund.createdAt)}
+        </Muted>
+        {refund.hostData && <Muted>{notesText(refund.hostData)}</Muted>}
+        {refund.error && <span className="block text-xs text-destructive">{refund.error}</span>}
+      </div>
+    </div>
+  )
+}
+
+/** Closing a refund without sending it: refunded elsewhere ('manual') or not refunded ('dismiss'), with an optional note. */
+function CloseRefund(a: { closing: 'manual' | 'dismiss'; processor: string; busy: boolean; onClose: (note: string) => Promise<void>; onCancel: () => void }) {
+  const [note, setNote] = useState('')
+  const noteId = useId()
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      {a.closing === 'manual' && <Hint className="basis-full">Only when it was already refunded outside this page, e.g. in {a.processor}’s dashboard. Nothing is sent.</Hint>}
+      <Field label={a.closing === 'manual' ? 'How it was refunded (optional)' : 'Why not (optional)'} htmlFor={noteId} className="min-w-64 flex-1">
+        <Input id={noteId} value={note} onChange={(e) => setNote(e.target.value)} disabled={a.busy} />
+      </Field>
+      <Button variant="default" disabled={a.busy} onClick={() => void a.onClose(note)}>
+        {a.closing === 'manual' ? 'Mark refunded' : 'Don’t refund'}
+      </Button>
+      <Button variant="ghost" disabled={a.busy} onClick={a.onCancel}>
+        Cancel
+      </Button>
+    </div>
+  )
+}
+
 function RefundRow({ shared, refund }: { shared: Shared; refund: OpenRefund }) {
   const { api, args, skipApproval, refLink, admin, stepped } = shared
   const approveRefund = useMutation(api.approveRefund)
@@ -180,55 +228,24 @@ function RefundRow({ shared, refund }: { shared: Shared; refund: OpenRefund }) {
   const dismissRefund = useMutation(api.dismissRefund)
   const { error, run, busy } = useSaver()
   const [closing, setClosing] = useState<'manual' | 'dismiss' | null>(null)
-  const [note, setNote] = useState('')
-  const noteId = useId()
-  const c = refund.checkout
-  const processor = processorName(c?.processor)
+  const processor = processorName(refund.checkout?.processor)
   const needsApproval = refund.status === 'requested' && !skipApproval
-  const close = async () => {
+  const close = async (how: 'manual' | 'dismiss', note: string) => {
     const ok = await run(() =>
-      closing === 'manual' ? markRefundedManually({ ...args, refundId: refund.id, note: note.trim() || undefined }) : dismissRefund({ ...args, refundId: refund.id, note: note.trim() || undefined }),
+      how === 'manual' ? markRefundedManually({ ...args, refundId: refund.id, note: note.trim() || undefined }) : dismissRefund({ ...args, refundId: refund.id, note: note.trim() || undefined }),
     )
     if (ok) setClosing(null)
   }
 
   return (
     <li className="flex flex-col gap-2 px-3 py-2 text-sm">
-      <div className="flex flex-wrap items-start gap-3">
-        {c ? <Payment checkout={c} refLink={refLink} /> : <div className="min-w-56 flex-1">A payment that is no longer here</div>}
-        <div className="w-40">
-          <span className="block font-medium">{dollars(refund.amountCents)}</span>
-          {c && c.paidCents !== null && <Muted>of {dollars(c.paidCents)} paid</Muted>}
-        </div>
-        <div className="min-w-48 flex-1">
-          <span className="block">{refund.reason}</span>
-          <Muted>
-            {STATUS[refund.status]}
-            {refund.origin === 'needed' && ' · the app couldn’t make the sale'}
-            {refund.requestedBy && ` · asked by ${refund.requestedBy}`}
-            {refund.approvedBy && ` · approved by ${refund.approvedBy}`} · {when(refund.createdAt)}
-          </Muted>
-          {refund.hostData && <Muted>{notesText(refund.hostData)}</Muted>}
-          {refund.error && <span className="block text-xs text-destructive">{refund.error}</span>}
-        </div>
-      </div>
+      <RefundDetails refund={refund} refLink={refLink} />
       {refund.status === 'sending' ? (
         <Hint>Waiting for {processor}’s answer. It is asked again automatically.</Hint>
       ) : !admin ? (
         <Hint>An admin approves and sends refunds.</Hint>
       ) : closing ? (
-        <div className="flex flex-wrap items-end gap-2">
-          {closing === 'manual' && <Hint className="basis-full">Only when it was already refunded outside this page, e.g. in {processor}’s dashboard. Nothing is sent.</Hint>}
-          <Field label={closing === 'manual' ? 'How it was refunded (optional)' : 'Why not (optional)'} htmlFor={noteId} className="min-w-64 flex-1">
-            <Input id={noteId} value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
-          </Field>
-          <Button variant="default" disabled={busy} onClick={() => void close()}>
-            {closing === 'manual' ? 'Mark refunded' : 'Don’t refund'}
-          </Button>
-          <Button variant="ghost" disabled={busy} onClick={() => setClosing(null)}>
-            Cancel
-          </Button>
-        </div>
+        <CloseRefund key={closing} closing={closing} processor={processor} busy={busy} onClose={(note) => close(closing, note)} onCancel={() => setClosing(null)} />
       ) : (
         <div className="flex flex-wrap gap-2">
           {needsApproval ? (
@@ -244,24 +261,10 @@ function RefundRow({ shared, refund }: { shared: Shared; refund: OpenRefund }) {
               {refund.status === 'failed' ? 'Try again' : `Refund via ${processor}`}
             </ConfirmButton>
           )}
-          <Button
-            variant="ghost"
-            disabled={busy}
-            onClick={() => {
-              setNote('')
-              setClosing('manual')
-            }}
-          >
+          <Button variant="ghost" disabled={busy} onClick={() => setClosing('manual')}>
             Refunded elsewhere
           </Button>
-          <Button
-            variant="ghost"
-            disabled={busy}
-            onClick={() => {
-              setNote('')
-              setClosing('dismiss')
-            }}
-          >
+          <Button variant="ghost" disabled={busy} onClick={() => setClosing('dismiss')}>
             Don’t refund
           </Button>
         </div>
@@ -297,19 +300,75 @@ function Refundable({ shared, refunds, pageSize }: { shared: Shared; refunds: Op
   )
 }
 
-function CheckoutRow({ shared, checkout, refunds }: { shared: Shared; checkout: CheckoutSummary; refunds: OpenRefund[] | undefined }) {
-  const { api, args, refLink, refundQuestion, admin, stepped } = shared
+/** What was paid, refunded and is left to refund. */
+function PaidColumn({ checkout, refunds, left, allHeld }: { checkout: CheckoutSummary; refunds: OpenRefund[] | undefined; left: number; allHeld: boolean }) {
+  return (
+    <div className="w-36">
+      <span className="block">{dollars(checkout.paidCents ?? 0)} paid</span>
+      {checkout.refundedCents > 0 && <Muted>{dollars(checkout.refundedCents)} refunded</Muted>}
+      {refunds && <Muted>{allHeld ? 'the rest is in Refunds to do' : `${dollars(left)} left`}</Muted>}
+    </div>
+  )
+}
+
+/** The app's question before a refund, as radio buttons; none is chosen until the admin picks one. */
+function QuestionField({ question, answered, busy, onAnswer }: { question: RefundQuestion; answered: string | null; busy: boolean; onAnswer: (value: string) => void }) {
+  const name = useId()
+  return (
+    // Before the button, so the button an answer unlocks is the next thing to tab to.
+    <fieldset className="flex basis-full flex-wrap items-center gap-x-4 gap-y-1" disabled={busy}>
+      <legend className="mb-1 basis-full">{question.label}</legend>
+      {question.options.map((o) => (
+        <label key={o.value} className="flex items-center gap-1.5">
+          <input type="radio" name={name} value={o.value} checked={answered === o.value} onChange={() => onAnswer(o.value)} />
+          {o.label}
+        </label>
+      ))}
+    </fieldset>
+  )
+}
+
+/** The answer given to this question, if it still is one of its options: changing the amount can change the question. */
+const answerTo = (question: RefundQuestion | null, answer: { key: string; value: string } | null) =>
+  question && answer?.key === question.key && question.options.some((o) => o.value === answer.value) ? answer.value : null
+
+/**
+ * Asks for a refund of a checkout, then sends it when approval is skipped. Two steps, and `recorded` runs as soon as the
+ * refund is recorded (the form clears): if sending then fails, the refund is already in Refunds to do, and a form still
+ * filled in would invite a second refund of the same money.
+ */
+function useRequestRefund(shared: Shared, checkout: CheckoutSummary) {
+  const { api, args, admin, stepped } = shared
   // Someone who may only ask (authorize.request) asks; an admin sends at once when approval is skipped.
   const skipApproval = shared.skipApproval && admin
   const requestRefund = useMutation(api.requestRefund)
   const sendRefund = useAction(api.sendRefund)
   const { error, run, busy } = useSaver()
+  const [asked, setAsked] = useState<string | null>(null)
+
+  const refund = async (cents: number, o: { reason: string; hostData?: Record<string, string> }, recorded: () => void) => {
+    setAsked(null)
+    let refundId: string | null = null
+    const ok = await run(async () => {
+      refundId = await requestRefund({ ...args, checkoutId: checkout.id, amountCents: cents, reason: o.reason.trim() || 'Refunded by an admin', ...(o.hostData ? { hostData: o.hostData } : {}) })
+    })
+    if (!ok || refundId === null) return
+    recorded()
+    if (!skipApproval) return setAsked(admin ? 'Asked for. It is in Refunds to do, waiting for approval.' : 'Asked for. An admin will approve and send it.')
+    const id: string = refundId
+    const sent = await run(() => stepped('send', () => send(sendRefund, args, id)))
+    if (!sent) setAsked('The refund is recorded but wasn’t sent. Finish it in Refunds to do.')
+  }
+  return { skipApproval, error, busy, asked, refund }
+}
+
+function CheckoutRow({ shared, checkout, refunds }: { shared: Shared; checkout: CheckoutSummary; refunds: OpenRefund[] | undefined }) {
+  const { refLink, refundQuestion } = shared
+  const { skipApproval, error, busy, asked, refund } = useRequestRefund(shared, checkout)
   const [amount, setAmount] = useState('')
   const [reason, setReason] = useState('')
-  const [asked, setAsked] = useState<string | null>(null)
   const [answer, setAnswer] = useState<{ key: string; value: string } | null>(null)
   const amountId = useId()
-  const questionName = useId()
   const reasonId = useId()
   const amountErrorId = useId()
   const questionHintId = useId()
@@ -318,40 +377,23 @@ function CheckoutRow({ shared, checkout, refunds }: { shared: Shared; checkout: 
   const parsed = parseRefundAmount(amount, left)
   const processor = processorName(checkout.processor)
   const question = parsed.ok ? (refundQuestion?.(checkout, parsed.cents, left) ?? null) : null
-  // An answer only counts for the question it was given to: changing the amount can change the question.
-  const answered = question && answer?.key === question.key && question.options.some((o) => o.value === answer.value) ? answer.value : null
+  const answered = answerTo(question, answer)
   const hostData = question && answered !== null ? { [question.key]: answered } : undefined
   const answerLabel = question?.options.find((o) => o.value === answered)?.label
   // Open refunds hold all that is left: they are sent (or dropped) in Refunds to do, so this row offers nothing.
   const allHeld = refunds !== undefined && left < 1
 
-  // Two steps, and the form clears as soon as the refund is recorded: if sending then fails, the refund
-  // is already in Refunds to do, and a form still filled in would invite a second refund of the same money.
-  const refund = async (cents: number) => {
-    setAsked(null)
-    let refundId: string | null = null
-    const recorded = await run(async () => {
-      refundId = await requestRefund({ ...args, checkoutId: checkout.id, amountCents: cents, reason: reason.trim() || 'Refunded by an admin', ...(hostData ? { hostData } : {}) })
-    })
-    if (!recorded || refundId === null) return
+  const clear = () => {
     setAmount('')
     setReason('')
     setAnswer(null)
-    if (!skipApproval) return setAsked(admin ? 'Asked for. It is in Refunds to do, waiting for approval.' : 'Asked for. An admin will approve and send it.')
-    const id: string = refundId
-    const sent = await run(() => stepped('send', () => send(sendRefund, args, id)))
-    if (!sent) setAsked('The refund is recorded but wasn’t sent. Finish it in Refunds to do.')
   }
 
   return (
     <li className="flex flex-col gap-2 px-3 py-2 text-sm">
       <div className="flex flex-wrap items-end gap-3">
         <Payment checkout={checkout} refLink={refLink} />
-        <div className="w-36">
-          <span className="block">{dollars(checkout.paidCents ?? 0)} paid</span>
-          {checkout.refundedCents > 0 && <Muted>{dollars(checkout.refundedCents)} refunded</Muted>}
-          {refunds && <Muted>{allHeld ? 'the rest is in Refunds to do' : `${dollars(left)} left`}</Muted>}
-        </div>
+        <PaidColumn checkout={checkout} refunds={refunds} left={left} allHeld={allHeld} />
         {!allHeld && (
           <>
             <Field label="Amount ($)" htmlFor={amountId}>
@@ -370,23 +412,12 @@ function CheckoutRow({ shared, checkout, refunds }: { shared: Shared; checkout: 
             <Field label="Reason" htmlFor={reasonId} className="min-w-48 flex-1">
               <Input id={reasonId} value={reason} disabled={busy || left < 1} placeholder="Refunded by an admin" onChange={(e) => setReason(e.target.value)} />
             </Field>
-            {question && (
-              // Before the button, so the button an answer unlocks is the next thing to tab to.
-              <fieldset className="flex basis-full flex-wrap items-center gap-x-4 gap-y-1" disabled={busy}>
-                <legend className="mb-1 basis-full">{question.label}</legend>
-                {question.options.map((o) => (
-                  <label key={o.value} className="flex items-center gap-1.5">
-                    <input type="radio" name={questionName} value={o.value} checked={answered === o.value} onChange={() => setAnswer({ key: question.key, value: o.value })} />
-                    {o.label}
-                  </label>
-                ))}
-              </fieldset>
-            )}
+            {question && <QuestionField question={question} answered={answered} busy={busy} onAnswer={(value) => setAnswer({ key: question.key, value })} />}
             {parsed.ok && (!question || answered !== null) ? (
               <ConfirmButton
                 disabled={busy}
                 confirmLabel={`${skipApproval ? `Send ${dollars(parsed.cents)} back via ${processor}?` : `Ask to refund ${dollars(parsed.cents)}?`}${answerLabel ? ` (${answerLabel})` : ''}`}
-                onConfirm={() => refund(parsed.cents)}
+                onConfirm={() => refund(parsed.cents, { reason, hostData }, clear)}
               >
                 Refund {dollars(parsed.cents)}
               </ConfirmButton>
@@ -446,7 +477,20 @@ function IssueRow({ shared, issue }: { shared: Shared; issue: PaymentIssue }) {
   const giveUpCharge = useAction(api.giveUpCharge)
   const { error, run, busy } = useSaver()
   const [outcome, setOutcome] = useState<string | null>(null)
+  const [searchIncomplete, setSearchIncomplete] = useState(false)
   const checkoutId = issue.kind === 'charge_unknown' ? issue.checkoutId : null
+  const giveUp = (id: string, force: boolean) =>
+    run(async () => {
+      setOutcome(null)
+      try {
+        const r = await giveUpCharge({ ...args, checkoutId: id, ...(force ? { force } : {}) })
+        setSearchIncomplete(false)
+        setOutcome(r.status === 'failed' ? 'Given up: the charge is failed and the app was told.' : `Stripe had this charge as ${r.status}; recorded that instead.`)
+      } catch (err) {
+        setSearchIncomplete(hasCode(err, 'search_incomplete'))
+        throw err
+      }
+    })
 
   return (
     <li className="flex flex-col gap-2 px-3 py-2 text-sm">
@@ -475,19 +519,14 @@ function IssueRow({ shared, issue }: { shared: Shared; issue: PaymentIssue }) {
               >
                 Try the charge again
               </ConfirmButton>
-              <ConfirmButton
-                disabled={busy}
-                confirmLabel="Give up on this charge?"
-                onConfirm={() =>
-                  run(async () => {
-                    setOutcome(null)
-                    const r = await giveUpCharge({ ...args, checkoutId })
-                    setOutcome(r.status === 'failed' ? 'Given up: the charge is failed and the app was told.' : `Stripe had this charge as ${r.status}; recorded that instead.`)
-                  })
-                }
-              >
+              <ConfirmButton disabled={busy} confirmLabel="Give up on this charge?" onConfirm={() => giveUp(checkoutId, false)}>
                 Give up
               </ConfirmButton>
+              {searchIncomplete && (
+                <ConfirmButton disabled={busy} confirmLabel="Not in PayPal: give up?" onConfirm={() => giveUp(checkoutId, true)}>
+                  Give up anyway
+                </ConfirmButton>
+              )}
             </>
           )}
           <Button disabled={busy} onClick={() => void run(() => resolveIssue({ ...args, issueId: issue.id }))}>

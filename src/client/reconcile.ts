@@ -6,7 +6,7 @@ import { getOrderOrNull, orderCapture, moneyCents, searchTransactions, type Payp
 import { allPages, intentState, paymentIntentId, sessionState, stripe } from '../core/stripe.js'
 import { ProcessorError, parseTag, type Processor } from '../core/types.js'
 import type { CheckoutView, Payments, RunActionCtx } from './index.js'
-import { errorText, paypalRefundState, stripeRefundState } from './util.js'
+import { serverErrorText, paypalRefundState, stripeRefundState } from './util.js'
 
 const DAY = 24 * 60 * 60_000
 const MAX_PAGES = 20
@@ -20,6 +20,8 @@ export interface ReconcileResult {
   refundsRecorded: number
   /** Whether PayPal's Transaction Search ran (false when PayPal refuses it or PayPal isn't set up). */
   searched: boolean
+  /** A list stopped at its page cap before its end (logged, saying which): payments past it weren't compared. */
+  truncated: boolean
   errors: number
 }
 
@@ -42,8 +44,8 @@ const isPaidHere = (c: Checkout) => c.status === 'paid' || c.status === 'refund_
 export async function reconcile(p: Payments, ctx: RunActionCtx, days: number): Promise<ReconcileResult> {
   const now = Date.now()
   const since = now - Math.min(Math.max(days, 1), 31) * DAY
-  const out: ReconcileResult = { checked: 0, opened: 0, resolved: 0, refundsRecorded: 0, searched: false, errors: 0 }
-  const ours = await checkoutsSince(p, ctx, since)
+  const out: ReconcileResult = { checked: 0, opened: 0, resolved: 0, refundsRecorded: 0, searched: false, truncated: false, errors: 0 }
+  const ours = await checkoutsSince(p, ctx, since, out)
   const sync: Sync = async (processor, key, c, found, only) => {
     const r = await ctx.runMutation(p.component.issues.sync, { key, processor, checkoutId: c?.id, paymentRef: c?.paymentRef ?? undefined, found, only, now: Date.now() })
     out.opened += r.opened
@@ -54,7 +56,7 @@ export async function reconcile(p: Payments, ctx: RunActionCtx, days: number): P
       await fn()
     } catch (err) {
       out.errors++
-      console.error(`payments: reconcile ${what} failed: ${errorText(err)}`)
+      console.error(`payments: reconcile ${what} failed: ${serverErrorText(err)}`)
     }
   }
   if (p.options.stripe?.()) await guard('Stripe', () => stripeSide(p, ctx, since, ours, out, sync))
@@ -62,16 +64,25 @@ export async function reconcile(p: Payments, ctx: RunActionCtx, days: number): P
   return out
 }
 
-async function checkoutsSince(p: Payments, ctx: RunActionCtx, since: number): Promise<Checkout[]> {
+const CHECKOUT_PAGES = 50
+
+async function checkoutsSince(p: Payments, ctx: RunActionCtx, since: number, out: ReconcileResult): Promise<Checkout[]> {
   const all: Checkout[] = []
   let cursor: string | null = null
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < CHECKOUT_PAGES; i++) {
     const res: { page: Checkout[]; isDone: boolean; continueCursor: string } = await ctx.runQuery(p.component.checkouts.createdSince, { since, paginationOpts: { numItems: 200, cursor } })
     all.push(...res.page)
-    if (res.isDone) break
+    if (res.isDone) return all.filter((c) => c.app === p.app)
     cursor = res.continueCursor
   }
+  stoppedShort(out, `the checkouts here (${CHECKOUT_PAGES} pages of 200)`)
   return all.filter((c) => c.app === p.app)
+}
+
+/** A list cut at its page cap: said in the result and the log, never taken as the whole. */
+function stoppedShort(out: ReconcileResult, what: string) {
+  out.truncated = true
+  console.warn(`payments: reconcile read ${what} and stopped after them; anything past that wasn’t compared. Use a shorter window (days).`)
 }
 
 type Sync = (processor: Processor, key: string, c: Checkout | null, found: Finding[], only?: Finding['kind'][]) => Promise<void>
@@ -86,14 +97,18 @@ async function stripeSide(p: Payments, ctx: RunActionCtx, since: number, ours: C
     out.checked++
     const c = ours.find((x) => x.processorCheckoutId === s.id) ?? (s.client_reference_id ? await ctx.runQuery(p.component.checkouts.get, { id: s.client_reference_id }) : null)
     if (c) seen.add(c.id)
-    const state = sessionState(s)
     const pi = paymentIntentId(s)
+    // A complete, unpaid session is a bank payment on its way, or one that failed: only its PaymentIntent tells which.
+    const state = sessionState(s) === 'processing' && pi ? bankOutcome(intentState(await stripe.retrievePaymentIntent(keys, pi, o))) : sessionState(s)
+    const bank = c ? bankDiffers(c, state) : null
     const found: Finding[] = []
     if (!c) {
       if (state === 'paid' || state === 'processing')
         found.push({ kind: 'missing_here', detail: `Stripe has a ${state} payment of ${dollars(s.amount_total)} (session ${s.id}) that isn’t recorded here.` })
     } else if (state === 'paid' && !isPaidHere(c)) {
       found.push({ kind: 'status_differs', detail: `Stripe says ${c.description} was paid; here it is ${c.status}.` })
+    } else if (bank) {
+      found.push(bank)
     } else if (isPaidHere(c) && state !== 'paid') {
       found.push({ kind: 'status_differs', detail: `${c.description} is ${c.status} here, but Stripe’s session is ${state}.` })
     } else if (isPaidHere(c) && c.paidCents !== s.amount_total) {
@@ -111,6 +126,16 @@ async function stripeSide(p: Payments, ctx: RunActionCtx, since: number, ours: C
   await stripeRefunds(p, ctx, sinceSec, out, sync)
 }
 
+/** A PaymentIntent behind a bank payment: paid, still on its way, or failed (a bounced debit goes back to waiting for a method). */
+const bankOutcome = (state: ReturnType<typeof intentState>) => (state === 'paid' || state === 'processing' ? state : 'failed')
+
+/** A bank payment on its way on one side and failed on the other. */
+function bankDiffers(c: Checkout, there: string): Finding | null {
+  if (c.status === 'processing' && there === 'failed') return { kind: 'status_differs', detail: `${c.description} is processing here, but Stripe’s bank payment failed.` }
+  if (c.status === 'failed' && there === 'processing') return { kind: 'status_differs', detail: `Stripe has ${c.description}’s bank payment on its way; here it is failed.` }
+  return null
+}
+
 /**
  * Saved-method charges and on-session payments: PaymentIntents tagged for this app that aren't a
  * hosted checkout's (those are compared through their sessions).
@@ -126,9 +151,11 @@ async function stripeIntents(p: Payments, ctx: RunActionCtx, sinceSec: number, o
     if (!c && state !== 'paid' && state !== 'processing') continue
     out.checked++
     if (c) seen.add(c.id)
+    const bank = c ? bankDiffers(c, bankOutcome(state)) : null
     const found: Finding[] = []
     if (!c) found.push({ kind: 'missing_here', detail: `Stripe has a ${state} payment of ${dollars(pi.amount)} (PaymentIntent ${pi.id}) that isn’t recorded here.` })
     else if (state === 'paid' && !isPaidHere(c)) found.push({ kind: 'status_differs', detail: `Stripe says ${c.description} was paid; here it is ${c.status}.` })
+    else if (bank) found.push(bank)
     else if (isPaidHere(c) && state !== 'paid') found.push({ kind: 'status_differs', detail: `${c.description} is ${c.status} here, but Stripe’s PaymentIntent is ${pi.status}.` })
     else if (isPaidHere(c) && c.paidCents !== pi.amount_received)
       found.push({ kind: 'amount_differs', detail: `${c.description}: Stripe took ${dollars(pi.amount_received)}, here ${dollars(c.paidCents)}.` })
@@ -220,6 +247,10 @@ function paypalFindings(c: Checkout, order: PaypalOrder | null, refunded: number
   const capture = orderCapture(order)
   const paidThere = !!capture && ['COMPLETED', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(capture.status)
   if (paidThere && !isPaidHere(c)) return [{ kind: 'status_differs', detail: `PayPal says ${c.description} was paid; here it is ${c.status}.` }]
+  // A pending capture (an eCheck, a review) is processing here: one PayPal declined since, or one pending that failed here, differs.
+  if (c.status === 'processing' && capture?.status !== 'PENDING' && !paidThere)
+    return [{ kind: 'status_differs', detail: `${c.description} is processing here, but PayPal’s capture is ${capture?.status ?? `missing (order ${order.status})`}.` }]
+  if (c.status === 'failed' && capture?.status === 'PENDING') return [{ kind: 'status_differs', detail: `PayPal has ${c.description}’s payment on its way (capture PENDING); here it is failed.` }]
   if (!paidThere && isPaidHere(c)) return [{ kind: 'status_differs', detail: `${c.description} is ${c.status} here, but PayPal’s order is ${order.status}.` }]
   if (!capture || !paidThere) return []
   const amount = moneyCents(capture.amount)
@@ -252,6 +283,7 @@ async function paypalSearch(p: Payments, ctx: RunActionCtx, since: number, now: 
         await sync('paypal', t.transactionId, c, found, ['missing_here'])
       }
       if (page >= res.totalPages) break
+      if (page === MAX_PAGES) stoppedShort(out, `PayPal’s Transaction Search, which stopped after ${MAX_PAGES} pages`)
     }
     out.searched = true
     if (refusedAt !== null) await ctx.runMutation(p.component.settings.setSearchRefused, { at: null })

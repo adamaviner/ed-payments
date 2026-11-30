@@ -4,7 +4,7 @@
 // membership.startOnPage with the total it showed, and the component passes the checkout the last press started as
 // replaces, so a press after a decline pays the same attempt. The fields take the page's colours.
 import { dollars } from '@earthdance/payments/core'
-import { OnPagePayment, usePageTheme, type PageColors } from '@earthdance/payments/react'
+import { OnPagePayment, usePageTheme, type OnPageQuote, type PageColors } from '@earthdance/payments/react'
 import { useAction } from 'convex/react'
 import { api } from '../convex/_generated/api.js'
 
@@ -17,7 +17,8 @@ export function JoinOnPage({ name, email }: { name: string; email: string }) {
   const theme = usePageTheme(COLORS)
   const startOnPage = useAction(api.membership.startOnPage)
   const startRedirect = useAction(api.membership.startRedirect)
-  const label = `Pay ${dollars(MONTHLY_CENTS)} and join`
+  // From the tab's quote: the total the press sends to the server as shown, so the button says what is charged.
+  const label = ({ totalCents }: OnPageQuote) => `Pay ${dollars(totalCents)} and join`
   const note = 'Charged every month until you cancel.'
   return (
     <OnPagePayment

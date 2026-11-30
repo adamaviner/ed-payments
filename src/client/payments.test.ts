@@ -2,7 +2,7 @@
 // refunds, sweep and the nightly comparison, through the host app in src/testing/app.ts.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { app, defined } from '../testing/app.js'
-import { fakePaypal, type FakePaypal } from '../testing/fakePaypal.js'
+import { fakePaypal, malformedWebhookId, type FakePaypal } from '../testing/fakePaypal.js'
 import { fakeStripe, type FakeStripe } from '../testing/fakeStripe.js'
 import { stripeEvent } from '../testing/fixtures.js'
 import { checkoutReturnToken } from '../react/useCheckoutReturn.js'
@@ -100,6 +100,34 @@ describe('Stripe checkouts', () => {
     const stale = await stripe.webhook(JSON.parse(hook.body as string), { at: Date.now() - 10 * MIN })
     expect((await post('/stripe/webhook', stale)).status).toBe(400)
     expect((await status(checkoutId)).status).toBe('pending')
+  })
+
+  test('a refused delivery is logged and opens one webhook_refused issue, at most one an hour, so a wrong secret never fails silently', async () => {
+    const { t, post, stripeCheckout, issues, later } = setup()
+    const { sessionId } = await stripeCheckout()
+    const forged = { ...(await stripe.pay(sessionId)), headers: { 'stripe-signature': 't=1,v1=00' } }
+    expect((await post('/stripe/webhook', forged)).status).toBe(400)
+    expect((await post('/stripe/webhook', forged)).status).toBe(400)
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/Stripe webhook refused: bad signature/))
+    const refused = (await issues()).filter((i) => i.kind === 'webhook_refused')
+    expect(refused).toMatchObject([{ processor: 'stripe', key: 'webhook:stripe', detail: expect.stringMatching(/STRIPE_WEBHOOK_SECRET/) }])
+    await t.run(async (ctx) => await ctx.runMutation(app.components.payments.issues.resolve, { id: refused[0].id, now: Date.now() }))
+    later(30 * MIN)
+    await post('/stripe/webhook', forged)
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toHaveLength(1)
+    later(31 * MIN)
+    await post('/stripe/webhook', forged)
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toHaveLength(2)
+  })
+
+  test('an event in another API version than the library reads is handled, and noted once at run time', async () => {
+    const { post, stripeCheckout } = setup()
+    const { sessionId } = await stripeCheckout()
+    const event = JSON.parse((await stripe.pay(sessionId)).body as string) as { api_version: string; id: string }
+    const old = await stripe.webhook({ ...event, api_version: '2020-08-27' } as unknown as Parameters<typeof stripe.webhook>[0])
+    expect(await post('/stripe/webhook', old)).toEqual({ status: 200, text: 'handled' })
+    await post('/stripe/webhook', await stripe.webhook({ ...event, id: 'evt_again', api_version: '2020-08-27' } as unknown as Parameters<typeof stripe.webhook>[0]))
+    expect(vi.mocked(console.warn).mock.calls.filter(([m]) => typeof m === 'string' && m.includes('API version 2020-08-27'))).toHaveLength(1)
   })
 
   test('fix c: a session not tagged for this app, or one it doesn’t know, is answered 200 and passed on, never retried', async () => {
@@ -356,6 +384,47 @@ describe('PayPal checkouts', () => {
     const hook = pp.approve(orderId, { eventId: 'WH-ONCE' })
     expect((await post('/paypal/webhook', hook)).text).toBe('handled')
     expect((await post('/paypal/webhook', hook)).text).toBe('Already handled')
+  })
+
+  test('PayPal verifies the event as delivered: a body changed after signing, or another webhook id, is refused and raises a webhook_refused issue', async () => {
+    const { post, paypalCheckout, issues, status } = setup()
+    const { checkoutId, orderId } = await paypalCheckout()
+    const hook = pp.approve(orderId)
+    const changed = { ...hook, body: (hook.body as string).replace(orderId, 'FAKEORDER-OTHER') }
+    expect((await post('/paypal/webhook', changed)).status).toBe(400)
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/PayPal webhook refused: bad signature/))
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toMatchObject([{ processor: 'paypal', key: 'webhook:paypal', detail: expect.stringMatching(/PAYPAL_WEBHOOK_ID/) }])
+    const other = fakePaypal({ webhookId: 'WHANOTHER' })
+    vi.stubGlobal('fetch', fakeStripe({ fallback: other.fetch }).fetch)
+    const elsewhere = await paypalCheckout({ refId: 'other' })
+    expect((await post('/paypal/webhook', other.approve(elsewhere.orderId))).status).toBe(400)
+    vi.stubGlobal('fetch', stripe.fetch)
+    expect(await post('/paypal/webhook', hook)).toEqual({ status: 200, text: 'handled' })
+    expect((await status(checkoutId)).status).toBe('paid')
+  })
+
+  test('PayPal’s transmission time may be up to 3 days old (its retries), not older', async () => {
+    const { post, paypalCheckout, issues } = setup()
+    const a = await paypalCheckout({ refId: 'a' })
+    const b = await paypalCheckout({ refId: 'b' })
+    expect(await post('/paypal/webhook', pp.approve(a.orderId, { at: Date.now() - 2 * 24 * 60 * MIN }))).toEqual({ status: 200, text: 'handled' })
+    expect(await post('/paypal/webhook', pp.approve(b.orderId, { at: Date.now() - 4 * 24 * 60 * MIN }))).toEqual({ status: 400, text: 'Stale or missing transmission time' })
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toMatchObject([{ processor: 'paypal', detail: expect.stringMatching(/transmission time/) }])
+  })
+
+  test('a PAYPAL_WEBHOOK_ID PayPal won’t even check (its 400, a typo) refuses the delivery and raises a webhook_refused issue; PayPal down answers 500', async () => {
+    const { post, paypalCheckout, issues } = setup()
+    const { orderId } = await paypalCheckout()
+    const hook = pp.approve(orderId)
+    const verify = '/v1/notifications/verify-webhook-signature'
+    pp.refuse((c) => (c.path === verify ? Response.json({ name: 'INTERNAL_SERVICE_ERROR', message: 'An internal service error occurred.' }, { status: 503 }) : undefined))
+    expect((await post('/paypal/webhook', hook)).status).toBe(500)
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toEqual([])
+    pp.refuse((c) => (c.path === verify ? malformedWebhookId('WH-TYPO') : undefined))
+    expect(await post('/paypal/webhook', hook)).toEqual({ status: 400, text: 'PayPal won’t check the signature' })
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toMatchObject([{ processor: 'paypal', detail: expect.stringMatching(/webhook_id.*PAYPAL_WEBHOOK_ID/s) }])
+    pp.refuse()
+    expect(await post('/paypal/webhook', hook)).toEqual({ status: 200, text: 'handled' })
   })
 
   test('an order approved after its checkout was given up is not captured', async () => {
@@ -1306,6 +1375,15 @@ describe('reconcile', () => {
     expect(kinds).toEqual(['missing_here'])
   })
 
+  test('PayPal: a Transaction Search with more pages than are read says the comparison stopped short', async () => {
+    const { t } = setup()
+    pp.enableSearch()
+    pp.searchPageSize(1)
+    for (let i = 0; i < 21; i++) pp.addActivity({ at: Date.now() - 60 * MIN, cents: 100 + i })
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/PayPal’s Transaction Search.*stopped after 20 pages/))
+  })
+
   test('PayPal with Transaction Search on: the order comparison’s issue stays open (the search only decides missing_here)', async () => {
     const { t, paypalCheckout } = setup()
     pp.enableSearch()
@@ -1318,6 +1396,51 @@ describe('reconcile', () => {
     await t.action(internal.paymentsWorker.reconcile, {})
     const open = await t.run(async (ctx) => await ctx.runQuery(app.components.payments.issues.list, { open: true, paginationOpts: { numItems: 20, cursor: null } }))
     expect(open.page.map((i) => i.kind)).toEqual(['amount_differs'])
+  })
+
+  test('Stripe: a bank payment that failed (its webhook lost) is status_differs, not processing on both sides; and the other way round', async () => {
+    const { t, post, status, issues, stripeCheckout } = setup()
+    const a = await stripeCheckout({ method: 'ach' })
+    await post('/stripe/webhook', await stripe.pay(a.sessionId))
+    expect((await status(a.checkoutId)).status).toBe('processing')
+    const lost = await stripe.settleBank(a.sessionId, false)
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null).map((i) => i.detail)).toEqual(['A bowl is processing here, but Stripe’s bank payment failed.'])
+    await post('/stripe/webhook', lost)
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null)).toEqual([])
+    const b = await stripeCheckout({ method: 'ach', refId: 'o2' })
+    await post('/stripe/webhook', await stripe.pay(b.sessionId))
+    await t.run(async (ctx) => await ctx.runMutation(app.components.payments.checkouts.settleFailed, { id: b.checkoutId, reason: 'test', now: Date.now() }))
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null).map((i) => i.detail)).toEqual(['Stripe has A bowl’s bank payment on its way; here it is failed.'])
+  })
+
+  test('Stripe, on the app’s page: a bank payment that failed (its webhook lost) is status_differs', async () => {
+    const { t, status, issues } = setup()
+    const started = await t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'ach' })
+    const pi = (await status(started.checkoutId)).processorCheckoutId!
+    await t.fetch('/stripe/webhook', await stripe.confirm(pi, 'bank'))
+    expect((await status(started.checkoutId)).status).toBe('processing')
+    await stripe.settleBank(pi, false)
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null).map((i) => i.detail)).toEqual(['A bowl is processing here, but Stripe’s bank payment failed.'])
+  })
+
+  test('PayPal: a pending capture declined at PayPal (its webhook lost) is status_differs; and the other way round', async () => {
+    const { t, post, status, issues, paypalCheckout } = setup()
+    pp.capturesCome('PENDING')
+    const a = await paypalCheckout()
+    await post('/paypal/webhook', pp.approve(a.orderId))
+    expect((await status(a.checkoutId)).status).toBe('processing')
+    pp.captureBecomes(a.orderId, 'DECLINED')
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null).map((i) => i.detail)).toEqual(['A bowl is processing here, but PayPal’s capture is DECLINED.'])
+    const b = await paypalCheckout({ refId: 'o2' })
+    await post('/paypal/webhook', pp.approve(b.orderId))
+    await t.run(async (ctx) => await ctx.runMutation(app.components.payments.checkouts.settleFailed, { id: b.checkoutId, reason: 'test', now: Date.now() }))
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null).map((i) => i.detail)).toContain('PayPal has A bowl’s payment on its way (capture PENDING); here it is failed.')
   })
 
   test('PayPal: an order paid at PayPal but not here is status_differs', async () => {
@@ -1374,4 +1497,90 @@ test('reconcile, PayPal: a refund the ledger missed (its webhook lost) is record
   await t.action(internal.paymentsWorker.reconcile, {})
   expect((await status(a.checkoutId)).refundedCents).toBe(700)
   expect(await t.query(api.shop.issues, {})).toEqual([])
+})
+
+describe('payments on their way (processing)', () => {
+  test('Stripe: a bank payment that failed stays failed when a late checkout.session.completed arrives', async () => {
+    const { post, status, calls, stripeCheckout } = setup()
+    const b = await stripeCheckout({ method: 'ach' })
+    const completed = await stripe.pay(b.sessionId)
+    await post('/stripe/webhook', await stripe.settleBank(b.sessionId, false))
+    expect((await status(b.checkoutId)).status).toBe('failed')
+    expect(await post('/stripe/webhook', completed)).toMatchObject({ status: 200 })
+    expect((await status(b.checkoutId)).status).toBe('failed')
+    expect(await calls('onProcessing')).toHaveLength(0)
+  })
+
+  test('PayPal: a capture declined after it was pending stays failed when a late PAYMENT.CAPTURE.PENDING arrives', async () => {
+    const { post, status, calls, paypalCheckout } = setup()
+    pp.capturesCome('PENDING')
+    const { checkoutId, orderId } = await paypalCheckout()
+    await post('/paypal/webhook', pp.approve(orderId))
+    expect((await status(checkoutId)).status).toBe('processing')
+    pp.captureBecomes(orderId, 'DECLINED')
+    await post('/paypal/webhook', pp.captureEvent(orderId, 'PAYMENT.CAPTURE.DECLINED'))
+    expect((await status(checkoutId)).status).toBe('failed')
+    await post('/paypal/webhook', pp.captureEvent(orderId, 'PAYMENT.CAPTURE.PENDING'))
+    expect((await status(checkoutId)).status).toBe('failed')
+    expect(await calls('onProcessing')).toHaveLength(1)
+  })
+
+  test('a bank payment whose final webhook was lost is read again by the sweep every few hours: paid, or failed', async () => {
+    const { t, post, status, calls, stripeCheckout, later } = setup()
+    const a = await stripeCheckout({ method: 'ach' })
+    const b = await stripeCheckout({ method: 'ach', refId: 'o2' })
+    await post('/stripe/webhook', await stripe.pay(a.sessionId))
+    await post('/stripe/webhook', await stripe.pay(b.sessionId))
+    await stripe.settleBank(a.sessionId, true)
+    await stripe.settleBank(b.sessionId, false)
+    later(60 * 60_000)
+    await t.action(internal.paymentsWorker.sweep, {})
+    expect([(await status(a.checkoutId)).status, (await status(b.checkoutId)).status]).toEqual(['processing', 'processing'])
+    later(6 * 60 * 60_000)
+    await t.action(internal.paymentsWorker.sweep, {})
+    expect([(await status(a.checkoutId)).status, (await status(b.checkoutId)).status]).toEqual(['paid', 'failed'])
+    expect((await calls('onFailed')).map((c) => c.args)).toMatchObject([{ checkoutId: b.checkoutId, wasProcessing: true }])
+  })
+
+  test('the sweep reads an on-page bank payment and a pending PayPal capture again too', async () => {
+    const { t, post, status, paypalCheckout, later } = setup()
+    const bank = await t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'ach', refId: 'o3', email: 'b@example.org' })
+    const pi = (await status(bank.checkoutId)).processorCheckoutId!
+    await post('/stripe/webhook', await stripe.confirm(pi, 'bank'))
+    await stripe.settleBank(pi, false)
+    pp.capturesCome('PENDING')
+    const { checkoutId, orderId } = await paypalCheckout({ refId: 'o4' })
+    await post('/paypal/webhook', pp.approve(orderId))
+    pp.captureBecomes(orderId, 'COMPLETED')
+    expect([(await status(bank.checkoutId)).status, (await status(checkoutId)).status]).toEqual(['processing', 'processing'])
+    later(7 * 60 * 60_000)
+    await t.action(internal.paymentsWorker.sweep, {})
+    expect([(await status(bank.checkoutId)).status, (await status(checkoutId)).status]).toEqual(['failed', 'paid'])
+  })
+})
+
+describe('the sweep', () => {
+  test('an expired checkout whose session Stripe no longer has (404) is abandoned, not read again for ever', async () => {
+    const { t, status, stripeCheckout, later } = setup()
+    const a = await stripeCheckout()
+    stripe.forget(a.sessionId)
+    later(25 * 60 * 60_000)
+    await t.action(internal.paymentsWorker.sweep, {})
+    expect((await status(a.checkoutId)).status).toBe('abandoned')
+  })
+})
+
+describe('one payment per thing, late money', () => {
+  test('a payment arriving on an expired checkout after another checkout paid the thing is owed back', async () => {
+    const { post, status, calls, stripeCheckout } = setup()
+    const a = await stripeCheckout()
+    await post('/stripe/webhook', await stripe.expire(a.sessionId))
+    expect((await status(a.checkoutId)).status).toBe('abandoned')
+    const b = await stripeCheckout()
+    await post('/stripe/webhook', await stripe.pay(b.sessionId))
+    expect((await status(b.checkoutId)).status).toBe('paid')
+    await post('/stripe/webhook', await stripe.pay(a.sessionId))
+    expect(await status(a.checkoutId)).toMatchObject({ status: 'refund_needed', lastError: 'This was already paid by another payment.' })
+    expect(await calls('onPaid')).toHaveLength(1)
+  })
 })

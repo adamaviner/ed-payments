@@ -68,6 +68,7 @@ export function paypalProblems(e: Env = env()): Problem[] {
   else if (live && k.apiBase !== PAYPAL_LIVE_API) out.push(problem(`PAYMENTS_MODE is live but PAYPAL_API_BASE is the sandbox; set it to ${PAYPAL_LIVE_API}.`, true))
   else if (!live && k.apiBase === PAYPAL_LIVE_API) out.push(problem('PAYPAL_API_BASE is PayPal’s live API on a deployment that isn’t PAYMENTS_MODE=live. Use the sandbox here.', true))
   if (!k.webhookId) out.push(problem('PAYPAL_WEBHOOK_ID isn’t set, so PayPal’s webhooks would be refused.'))
+  else if (!/^[a-zA-Z0-9]+$/.test(k.webhookId)) out.push(problem('PAYPAL_WEBHOOK_ID isn’t a PayPal webhook id (only letters and digits), so PayPal’s webhooks would be refused.'))
   return out
 }
 

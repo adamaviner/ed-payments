@@ -96,6 +96,25 @@ export const method = query({
   },
 })
 
+/**
+ * A Stripe method as one owner's to charge: 'owned' (with its kind) when it is recorded for this owner's Customer in this
+ * app, 'removed' when it is theirs but they removed it, 'not_theirs' otherwise (another owner's, or never recorded: a
+ * method saved outside the library is recorded by savedMethods or verifyMethodOwner first).
+ */
+export const ownedMethod = query({
+  args: { app: v.string(), owner: ref, stripePaymentMethodId: v.string() },
+  returns: v.union(v.object({ state: v.literal('owned'), kind: savedMethodKind }), v.object({ state: v.union(v.literal('removed'), v.literal('not_theirs')) })),
+  handler: async (ctx, { app, owner, stripePaymentMethodId }) => {
+    const row = await ctx.db
+      .query('paymentMethods')
+      .withIndex('by_stripePaymentMethodId', (q) => q.eq('stripePaymentMethodId', stripePaymentMethodId))
+      .first()
+    const customer = row ? await ctx.db.get(row.customerId) : null
+    if (!row || !customer || customer.app !== app || customer.owner.type !== owner.type || customer.owner.id !== owner.id) return { state: 'not_theirs' as const }
+    return row.removedAt === undefined ? { state: 'owned' as const, kind: row.kind } : { state: 'removed' as const }
+  },
+})
+
 /** The owner removed a Stripe method: it is never offered or charged again. */
 export const removeMethod = mutation({
   args: { stripePaymentMethodId: v.string(), now: v.number() },

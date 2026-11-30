@@ -5,6 +5,7 @@
 import type { PaypalCapture, PaypalDispute, PaypalEvent, PaypalOrder, PaypalPaymentToken, PaypalRefund } from '../core/paypal.js'
 import {
   RECURRING_USAGE_PATTERN,
+  captureEventOrder,
   captureOrderId,
   moneyCents,
   orderCustomId,
@@ -16,19 +17,47 @@ import {
   verifyPaypalWebhook,
 } from '../core/paypal.js'
 import type { StripeCharge, StripeDispute, StripeEvent, StripeRefund, StripeSession } from '../core/stripe.js'
-import { STRIPE_EVENTS, parseStripeEvent, paymentIntentId, stripe, verifyStripeSignature, type StripePaymentIntent } from '../core/stripe.js'
-import { parseTag } from '../core/types.js'
+import { STRIPE_API_VERSION, STRIPE_EVENTS, parseStripeEvent, paymentIntentId, stripe, verifyStripeSignature, type StripePaymentIntent } from '../core/stripe.js'
+import { ProcessorError, parseTag } from '../core/types.js'
 import type { Payments, RunActionCtx } from './index.js'
 import { onIntentEvent } from './saved.js'
-import { errorText, paypalRefundState, stripeRefundState } from './util.js'
+import { capturePaypal, settlePaypalOrder, settleStripeSession } from './hostedSettle.js'
+import { serverErrorText, paypalRefundState, stripeRefundState } from './util.js'
 
 /** What the app does with Stripe events the library doesn't know, or for objects that aren't this app's. */
 export type UnhandledStripeEvent = (ctx: RunActionCtx, event: StripeEvent) => Promise<void>
 
 type Outcome = 'handled' | 'ignored' | 'foreign'
 
-/** How far a PayPal delivery's transmission time may be from now. */
-const PAYPAL_WEBHOOK_TOLERANCE_MS = 10 * 60_000
+/**
+ * How far a PayPal delivery's transmission time may be from now: PayPal's retry span (it retries a failed delivery for up to
+ * 3 days, https://developer.paypal.com/api/rest/webhooks/). The event-id record stops a replay inside it.
+ */
+const PAYPAL_WEBHOOK_TOLERANCE_MS = 3 * 24 * 60 * 60_000
+
+/** What to check when a processor's deliveries are refused: the secret the deployment verifies them with. */
+const REFUSED_HINT = {
+  stripe: 'If this keeps happening, STRIPE_WEBHOOK_SECRET on the deployment isn’t the endpoint’s signing secret (run npx ed-payments webhooks).',
+  paypal: 'If this keeps happening, PAYPAL_WEBHOOK_ID on the deployment isn’t the webhook PayPal sends to (run npx ed-payments webhooks).',
+} as const
+
+/**
+ * Refuses a delivery with 400 and says so where a person will see it: the log, and a webhook_refused issue (at most one an
+ * hour per processor). A wrong secret or webhook id refuses every delivery, losing payments, disputes and removed methods.
+ */
+async function refuse(p: Payments, ctx: RunActionCtx, processor: 'stripe' | 'paypal', why: string, answer: string): Promise<Response> {
+  const name = processor === 'stripe' ? 'Stripe' : 'PayPal'
+  console.error(`payments: ${name} webhook refused: ${why}`)
+  try {
+    await ctx.runMutation(p.component.issues.webhookRefused, { processor, detail: `${name} webhook refused: ${why}. ${REFUSED_HINT[processor]}`, now: Date.now() })
+  } catch (err) {
+    console.error(`payments: couldn’t record a refused ${name} webhook: ${serverErrorText(err)}`)
+  }
+  return text(400, answer)
+}
+
+/** A 4xx that says the request is wrong, not that the token, PayPal's load or the network is. */
+const refusesRequest = (err: unknown): err is ProcessorError => err instanceof ProcessorError && err.status >= 400 && err.status < 500 && ![401, 403, 408, 429].includes(err.status)
 
 const text = (status: number, body: string) => new Response(body, { status })
 
@@ -39,7 +68,7 @@ async function once(p: Payments, ctx: RunActionCtx, processor: 'stripe' | 'paypa
     await ctx.runMutation(p.component.events.finish, { processor, eventId: id, outcome })
     return text(200, outcome)
   } catch (err) {
-    console.error(`payments: ${processor} event ${id} (${type}) failed, the processor will retry: ${errorText(err)}`)
+    console.error(`payments: ${processor} event ${id} (${type}) failed, the processor will retry: ${serverErrorText(err)}`)
     return text(500, 'Failed; will be retried')
   }
 }
@@ -50,9 +79,10 @@ export async function handleStripeWebhook(p: Payments, ctx: RunActionCtx, reques
   const keys = p.options.stripe?.()
   if (!keys?.secretKey || !keys.webhookSecret) return text(503, 'Stripe isn’t set up on this deployment')
   const body = await request.text()
-  if (!(await verifyStripeSignature(body, request.headers.get('stripe-signature'), keys.webhookSecret, Date.now()))) return text(400, 'Bad signature')
+  if (!(await verifyStripeSignature(body, request.headers.get('stripe-signature'), keys.webhookSecret, Date.now()))) return await refuse(p, ctx, 'stripe', 'bad signature', 'Bad signature')
   const event = parseStripeEvent(body)
   if (!event) return text(400, 'Not a Stripe event')
+  noteApiVersion(event.api_version)
   return await once(p, ctx, 'stripe', event.id, event.type, async () => {
     const outcome = await actOnStripe(p, ctx, event)
     // An event of a kind the library handles, for one of this app's objects, is the library's alone.
@@ -63,6 +93,21 @@ export async function handleStripeWebhook(p: Payments, ctx: RunActionCtx, reques
 }
 
 const KNOWN: ReadonlySet<string> = new Set(STRIPE_EVENTS)
+
+/** API versions already noted by this instance, so a busy endpoint says it once, not on every delivery. */
+const notedVersions = new Set<string>()
+
+/**
+ * An endpoint keeps the API version it was made with, so after an upgrade its events may be shaped for another version than
+ * the one the library reads; the CLI says so when it runs, and this says it at run time.
+ */
+function noteApiVersion(version: string | null | undefined) {
+  if (!version || version === STRIPE_API_VERSION || notedVersions.has(version)) return
+  notedVersions.add(version)
+  console.warn(
+    `payments: Stripe sends this endpoint's events in API version ${version}; the library reads ${STRIPE_API_VERSION}. Remove the endpoint at Stripe and run npx ed-payments webhooks again (then set the new STRIPE_WEBHOOK_SECRET).`,
+  )
+}
 
 async function actOnStripe(p: Payments, ctx: RunActionCtx, event: StripeEvent): Promise<Outcome> {
   const object = event.data.object
@@ -99,7 +144,7 @@ async function onSession(p: Payments, ctx: RunActionCtx, type: string, s: Stripe
   switch (type) {
     case 'checkout.session.completed':
     case 'checkout.session.async_payment_succeeded':
-      await p.settleStripeSession(ctx, c.id, s)
+      await settleStripeSession(p, ctx, c.id, s)
       return 'handled'
     case 'checkout.session.async_payment_failed':
       await ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason: 'The bank payment failed.', now: Date.now() })
@@ -189,19 +234,22 @@ export async function handlePaypalWebhook(p: Payments, ctx: RunActionCtx, reques
   const body = await request.text()
   const event = parsePaypalEvent(body)
   if (!event) return text(400, 'Not a PayPal event')
-  // Checked here, before PayPal is asked: a replayed or made-up delivery costs nothing. PayPal sends
-  // each retry afresh, with its own time.
+  // Checked here, before PayPal is asked, so a delivery from long ago costs no call to PayPal.
   const sentAt = Date.parse(request.headers.get('paypal-transmission-time') ?? '')
-  if (!Number.isFinite(sentAt) || Math.abs(Date.now() - sentAt) > PAYPAL_WEBHOOK_TOLERANCE_MS) return text(400, 'Stale or missing transmission time')
+  if (!Number.isFinite(sentAt) || Math.abs(Date.now() - sentAt) > PAYPAL_WEBHOOK_TOLERANCE_MS) {
+    return await refuse(p, ctx, 'paypal', `stale or missing transmission time (${request.headers.get('paypal-transmission-time') ?? 'none'})`, 'Stale or missing transmission time')
+  }
   let verified: boolean
   try {
     verified = await p.withPaypal(ctx, (call) => verifyPaypalWebhook(keys, call.token, request.headers, body, { fetch: p.fetch }))
   } catch (err) {
+    // PayPal refusing the request itself (a webhook id that isn't one, as a typo'd PAYPAL_WEBHOOK_ID gets) won't mend by retrying.
+    if (refusesRequest(err)) return await refuse(p, ctx, 'paypal', `PayPal won’t check the signature: ${err.message}`, 'PayPal won’t check the signature')
     // PayPal couldn't be asked: not the sender's fault, so let it retry.
-    console.error(`payments: couldn’t verify PayPal event ${event.id}: ${errorText(err)}`)
+    console.error(`payments: couldn’t verify PayPal event ${event.id}: ${serverErrorText(err)}`)
     return text(500, 'Couldn’t verify; will be retried')
   }
-  if (!verified) return text(400, 'Bad signature')
+  if (!verified) return await refuse(p, ctx, 'paypal', 'bad signature', 'Bad signature')
   return await once(p, ctx, 'paypal', event.id, event.event_type, async () => await actOnPaypal(p, ctx, event))
 }
 
@@ -223,7 +271,7 @@ async function actOnPaypal(p: Payments, ctx: RunActionCtx, event: PaypalEvent): 
       // capturePaypal leaves a checkout that was given up alone; the buyer is simply never charged.
       // After a decline only the buyer captures (the buttons call completeReturn), so this leaves
       // it alone and answers 200: PayPal sending the event again wouldn't change anything.
-      await p.capturePaypal(ctx, c.id, order.id, 'background')
+      await capturePaypal(p, ctx, c.id, order.id, 'background')
       return 'handled'
     }
     case 'PAYMENT.CAPTURE.COMPLETED':
@@ -234,7 +282,7 @@ async function actOnPaypal(p: Payments, ctx: RunActionCtx, event: PaypalEvent): 
       const c = await paypalCheckout(p, ctx, capture.custom_id, captureOrderId(capture))
       if (!c) return 'foreign'
       const status = event.event_type === 'PAYMENT.CAPTURE.COMPLETED' ? 'COMPLETED' : event.event_type === 'PAYMENT.CAPTURE.PENDING' ? 'PENDING' : 'DECLINED'
-      await p.settlePaypalOrder(ctx, c.id, { id: captureOrderId(capture) ?? c.processorCheckoutId ?? '', status: 'COMPLETED', purchase_units: [{ payments: { captures: [{ ...capture, status }] } }] })
+      await settlePaypalOrder(p, ctx, c.id, captureEventOrder({ ...capture, status }, captureOrderId(capture) ?? c.processorCheckoutId ?? ''))
       return 'handled'
     }
     case 'PAYMENT.CAPTURE.REFUNDED':

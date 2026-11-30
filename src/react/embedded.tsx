@@ -123,13 +123,21 @@ export function useReportLoad(load: Load, onLoad: ((load: Load) => void) | undef
   }, [load, latest])
 }
 
-/** Marks the load slow after SLOW_MS unless it settled first. */
-export function useSlow(load: Load, setLoad: (l: Load) => void) {
+/** Tells the app (OnPagePayment) whether a press is under way on a form, so it can hold what would change the form under it. */
+export function useReportBusy(busy: boolean, onBusy: ((busy: boolean) => void) | undefined) {
+  const latest = useLatest(onBusy)
   useEffect(() => {
-    if (load !== 'loading') return undefined
+    latest.current?.(busy)
+  }, [busy, latest])
+}
+
+/** Marks the load slow after SLOW_MS unless it settled first, or while `waiting` (nothing is being loaded yet). */
+export function useSlow(load: Load, setLoad: (l: Load) => void, waiting = false) {
+  useEffect(() => {
+    if (load !== 'loading' || waiting) return undefined
     const t = setTimeout(() => setLoad('slow'), SLOW_MS)
     return () => clearTimeout(t)
-  }, [load, setLoad])
+  }, [load, setLoad, waiting])
 }
 
 export interface StripeEmbeddedCheckoutProps {

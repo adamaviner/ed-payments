@@ -20,7 +20,7 @@ export const app = defineTestApp({
 })
 
 /** What the host's paid callback does: record the order, refuse, or throw after writing. */
-export const paidBehaviour = v.object({ refuse: v.optional(v.string()), throwAfterWrite: v.optional(v.string()) })
+const paidBehaviour = v.object({ refuse: v.optional(v.string()), throwAfterWrite: v.optional(v.string()) })
 
 /** The test app's context: everything optional, so a test passes only what it is about. */
 export const context = v.object({
@@ -69,7 +69,7 @@ export const payments = definePayments(app.components.payments, {
   context,
   siteUrl: () => 'https://app.example.org/',
   stripe: () => ({ secretKey: testKeys.stripe, webhookSecret: FAKE_STRIPE_WEBHOOK_SECRET }),
-  paypal: () => ({ clientId: testKeys.paypalClientId, clientSecret: testKeys.paypalSecret, webhookId: 'WH-FAKE', apiBase: PAYPAL_SANDBOX_API }),
+  paypal: () => ({ clientId: testKeys.paypalClientId, clientSecret: testKeys.paypalSecret, webhookId: 'WHFAKE', apiBase: PAYPAL_SANDBOX_API }),
   fees: { paypal: { card: { basisPoints: 199, fixedCents: 49, capCents: null } } },
   limits: { perKey: 3, windowMinutes: 10, globalPerMinute: 5 },
   brandName: 'Test shop',
@@ -173,13 +173,14 @@ export const defined = app.defineModules({
         context: v.optional(v.any()),
         limitKey: v.optional(v.string()),
         kind: v.optional(v.literal('onPage')),
+        refId: v.optional(v.string()),
         now: v.number(),
       },
       handler: async (ctx, a): Promise<string> =>
         await ctx.runMutation(app.components.payments.checkouts.create, {
           kind: a.kind,
           app: 'test',
-          ref: { type: 'offering', id: 'o1' },
+          ref: { type: 'offering', id: a.refId ?? 'o1' },
           purpose: 'order',
           description: 'A bowl',
           amountCents: a.amountCents ?? 2500,
@@ -349,11 +350,18 @@ export const defined = app.defineModules({
   /** Monthly gifts, the way ed-schedule's donations use schedules. */
   monthly: {
     start: app.mutation({
-      args: { donor: v.string(), paymentMethodId: v.string(), amountCents: v.optional(v.number()), firstChargeAt: v.optional(v.number()), anchorDay: v.optional(v.number()) },
+      args: {
+        donor: v.string(),
+        paymentMethodId: v.string(),
+        amountCents: v.optional(v.number()),
+        firstChargeAt: v.optional(v.number()),
+        anchorDay: v.optional(v.number()),
+        gift: v.optional(v.string()),
+      },
       handler: async (ctx, a): Promise<{ scheduleId: string; checkoutId: string | null }> =>
         await payments.startSchedule(ctx, {
           owner: { type: 'donor', id: a.donor },
-          ref: { type: 'monthly', id: `m-${a.donor}` },
+          ref: a.gift ? { type: 'gift', id: a.gift } : { type: 'monthly', id: `m-${a.donor}` },
           purpose: 'donation',
           description: 'Monthly gift',
           payer: { email: `${a.donor}@example.org` },
@@ -419,9 +427,9 @@ export const defined = app.defineModules({
       handler: async (ctx, a) => await payments.changeScheduleMethod(ctx, { ...a, by: 'donor' }),
     }),
     paypalSetup: app.action({
-      args: { donor: v.string(), kind: v.union(v.literal('card'), v.literal('paypal')) },
+      args: { donor: v.string(), kind: v.union(v.literal('card'), v.literal('paypal')), recurring: v.optional(v.boolean()) },
       handler: async (ctx, a): Promise<{ setupTokenId: string; clientId: string }> =>
-        await payments.setupPaypalMethod(ctx, { owner: { type: 'donor', id: a.donor }, payer: { email: `${a.donor}@example.org` }, kind: a.kind, recurring: true }),
+        await payments.setupPaypalMethod(ctx, { owner: { type: 'donor', id: a.donor }, payer: { email: `${a.donor}@example.org` }, kind: a.kind, recurring: a.recurring ?? true }),
     }),
     methods: app.action({
       args: { donor: v.string() },

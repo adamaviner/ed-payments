@@ -3,7 +3,7 @@ import { ConvexError } from 'convex/values'
 import type { FunctionHandle } from 'convex/server'
 import type { Doc, Id } from './_generated/dataModel.js'
 import { type MutationCtx, type QueryCtx } from './_generated/server.js'
-import { errorText, openIssue } from './lib.js'
+import { hostCallbackError, openIssue } from './lib.js'
 import { chargeTimeOf, firstChargeFrom, periodOf, shiftPeriod } from '../core/schedule.js'
 import { scheduleBase } from './scheduleView.js'
 
@@ -24,6 +24,9 @@ export const VAULT_WAIT_MS = 3 * DAY
  */
 export const VAULT_CHECK_MS = HOUR
 
+/** The key of a schedule's schedule_error issue. */
+export const scheduleIssueKey = (id: string) => `schedule:${id}`
+
 export async function load(ctx: QueryCtx, id: string): Promise<Doc<'schedules'>> {
   const nid = ctx.db.normalizeId('schedules', id)
   const s = nid ? await ctx.db.get(nid) : null
@@ -39,7 +42,7 @@ export async function tellHost(ctx: MutationCtx, id: Id<'schedules'>, name: 'onC
   try {
     await ctx.runMutation(handle as FunctionHandle<'mutation', Record<string, unknown>, unknown>, { ...scheduleBase(s), ...args })
   } catch (err) {
-    await openIssue(ctx, { kind: 'callback_failed', key: `schedule:${s._id}:${name}`, checkoutId, processor: s.processor, detail: `schedule ${name} failed: ${errorText(err)}`, now })
+    await openIssue(ctx, { kind: 'callback_failed', key: `schedule:${s._id}:${name}`, checkoutId, processor: s.processor, detail: `schedule ${name} failed: ${hostCallbackError(err)}`, now })
   }
 }
 
@@ -47,6 +50,16 @@ export type ScheduleChange = 'started' | 'not_started' | 'amount' | 'method' | '
 
 export async function changed(ctx: MutationCtx, before: Doc<'schedules'>, changes: ScheduleChange[], o: { reason?: string; by?: string; now: number }) {
   await tellHost(ctx, before._id, 'onChanged', { changes, previousStatus: before.status, previousAmountCents: before.amountCents, reason: o.reason ?? null, by: o.by ?? null }, o.now)
+}
+
+/**
+ * The thing's schedule (an app's ref and purpose) that pays it: one running, paused or past due. Not a cancelled or lapsed
+ * one (the thing is free again), nor one starting: a starting schedule's first payment is a checkout, which counts as one.
+ */
+export async function scheduleForThing(ctx: QueryCtx, t: { app: string; ref: { type: string; id: string }; purpose: string }): Promise<Doc<'schedules'> | null> {
+  const rows = ctx.db.query('schedules').withIndex('by_ref', (q) => q.eq('ref.type', t.ref.type).eq('ref.id', t.ref.id))
+  for await (const s of rows) if (s.app === t.app && s.purpose === t.purpose && s.status !== 'cancelled' && s.status !== 'lapsed' && s.status !== 'starting') return s
+  return null
 }
 
 /** The next period that hasn't been paid, at or after `period`. */

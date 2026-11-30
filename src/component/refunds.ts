@@ -7,6 +7,7 @@ import type { Doc, Id } from './_generated/dataModel.js'
 import { mutation, query, type MutationCtx } from './_generated/server.js'
 import { COMMITTED_REFUND, loadCheckout, notifyHost, openIssue, refundViewOf, refundView, refundsOf } from './lib.js'
 import { dollars } from '../core/money.js'
+import { refundKey } from '../core/keys.js'
 import { hostData as hostDataValidator, processor } from './schema.js'
 
 async function loadRefund(ctx: MutationCtx, id: string): Promise<Doc<'refunds'>> {
@@ -145,7 +146,7 @@ export const begin = mutation({
     // repeat can never refund twice.
     const attempts = (r.attempts ?? 0) + (r.status === 'failed' ? 1 : 0)
     await ctx.db.patch(r._id, { status: 'sending', error: undefined, attempts, updatedAt: now, approvedBy: r.approvedBy ?? (r.status === 'requested' ? by : undefined) })
-    const key = attempts ? `refund-${r._id}-${attempts}` : `refund-${r._id}`
+    const key = refundKey(r._id, attempts)
     return { state: 'send' as const, refundId: r._id, key, checkoutId: c._id, app: c.app, processor: c.processor, paymentRef: c.paymentRef, amountCents: r.amountCents }
   },
 })
@@ -256,11 +257,14 @@ export const recordExternal = mutation({
     if (!c || c.processor !== a.processor) return 'foreign'
     const rows = await refundsOf(ctx, c._id)
     const tagged = a.refundId ? ctx.db.normalizeId('refunds', a.refundId) : null
+    // A refund done by hand, now seen at the processor: linked only once the processor's is done, as one still pending may
+    // yet fail (refunding nothing); until then it is left alone, neither linked nor recorded beside the hand one.
+    const byHand = a.state === 'failed' ? undefined : rows.find((r) => r.status === 'manual' && !r.processorRefundId && r.amountCents === a.amountCents)
+    const known = rows.find((r) => r.processorRefundId === a.processorRefundId) ?? rows.find((r) => r._id === tagged)
+    if (!known && byHand && a.state === 'pending') return 'unchanged'
     const match =
-      rows.find((r) => r.processorRefundId === a.processorRefundId) ??
-      rows.find((r) => r._id === tagged) ??
-      // A refund done by hand, now seen at the processor; never one that failed there, which refunded nothing.
-      (a.state === 'failed' ? undefined : rows.find((r) => r.status === 'manual' && !r.processorRefundId && r.amountCents === a.amountCents)) ??
+      known ??
+      byHand ??
       // A request carrying the app's notes, made in the dashboard instead of sent from here: it is that
       // refund, so the notes reach on.refunded (an external row would be counted without them).
       (a.state === 'failed' ? undefined : rows.find((r) => r.hostData && (r.status === 'requested' || r.status === 'approved') && !r.processorRefundId && r.amountCents === a.amountCents))

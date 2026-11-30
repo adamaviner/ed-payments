@@ -22,8 +22,10 @@ import {
 import { METHOD_REMOVED } from '../core/declines.js'
 import { ProcessorError, parseTag, tagFor, type Payer, type Ref } from '../core/types.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
-import { declineOf, type SavedMethod } from './saved.js'
-import { errorText } from './util.js'
+import type { SavedMethod } from './saved.js'
+import { declineOf } from '../core/declines.js'
+import { serverErrorText } from './util.js'
+import { settlePaypalOrder } from './hostedSettle.js'
 
 const UNUSABLE = 'That payment method couldn’t be used. Please enter your details again.'
 const NOT_VERIFIED = 'That card couldn’t be verified. Please check the details, or use another card.'
@@ -37,14 +39,14 @@ async function sha256Hex(text: string): Promise<string> {
  * The owner as PayPal's merchant_customer_id: `<app>.<type>.<id>`, or the app and a hash of that when
  * it is too long or has characters PayPal refuses (1–64 of [0-9a-zA-Z-_.^*$@#]).
  */
-export async function paypalOwnerTag(app: string, owner: Ref): Promise<string> {
+async function paypalOwnerTag(app: string, owner: Ref): Promise<string> {
   const plain = `${app}.${owner.type}.${owner.id}`
   if (plain.length <= 64 && /^[0-9a-zA-Z\-_.^*$@#]+$/.test(plain)) return plain
   return `${app.replace(/[^0-9a-zA-Z\-_]/g, '').slice(0, 20)}.${(await sha256Hex(plain)).slice(0, 40)}`
 }
 
 /** PayPal-Request-Id allows 108 characters; longer charge keys are hashed (the same key, the same id). */
-export async function chargeRequestId(chargeKey: string): Promise<string> {
+async function chargeRequestId(chargeKey: string): Promise<string> {
   return chargeKey.length <= 100 ? `charge-${chargeKey}` : `charge-${(await sha256Hex(chargeKey)).slice(0, 64)}`
 }
 
@@ -86,7 +88,7 @@ export async function setupPaypalMethod(
     )
     return { setupTokenId: token.id, clientId: keys.clientId }
   } catch (err) {
-    console.error(`payments: PayPal setup token for ${a.owner.type}:${a.owner.id} failed: ${errorText(err)}`)
+    console.error(`payments: making a PayPal setup token failed: ${serverErrorText(err)}`)
     throw new ConvexError('PayPal couldn’t start saving a payment method just now. Please try again in a moment.')
   }
 }
@@ -100,6 +102,7 @@ export async function savePaypalMethod(p: Payments, ctx: RunActionCtx, a: { owne
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(a.setupTokenId)) throw new ConvexError(UNUSABLE)
   await p.takeLimits(ctx, 'save', a.payerEmail, 1, a.limitKey)
   const tag = await paypalOwnerTag(p.app, a.owner)
+  let approved: string | undefined
   const token = await p.withPaypal(ctx, async (call): Promise<PaypalPaymentToken> => {
     let setup
     try {
@@ -111,6 +114,7 @@ export async function savePaypalMethod(p: Payments, ctx: RunActionCtx, a: { owne
     if (setup.customer?.merchant_customer_id !== tag) throw new ConvexError(UNUSABLE)
     // Still with the buyer (PayPal's page, or 3-D Secure). Anything else is PayPal's to accept or refuse below.
     if (setup.status === 'PAYER_ACTION_REQUIRED') throw new ConvexError('PayPal hasn’t approved that payment method yet. Please try again.')
+    approved = setup.payment_source?.paypal?.usage_pattern
     try {
       return await paypal.createPaymentToken(call, a.setupTokenId, `save-${a.setupTokenId}`)
     } catch (err) {
@@ -124,7 +128,7 @@ export async function savePaypalMethod(p: Payments, ctx: RunActionCtx, a: { owne
   if (checked === 'FAILED') {
     await p
       .withPaypal(ctx, (call) => paypal.deletePaymentToken(call, token.id))
-      .catch((err: unknown) => console.warn(`payments: couldn’t delete unverified PayPal token ${token.id}: ${errorText(err)}`))
+      .catch((err: unknown) => console.warn(`payments: couldn’t delete unverified PayPal token ${token.id}: ${serverErrorText(err)}`))
     throw new ConvexError(NOT_VERIFIED)
   }
   const what = paymentTokenLabel(token)
@@ -138,7 +142,8 @@ export async function savePaypalMethod(p: Payments, ctx: RunActionCtx, a: { owne
     kind: what.kind,
     label: what.label,
     // A PayPal account's agreement, said again with each recurring charge.
-    usagePattern: what.kind === 'paypal' ? (a.recurring ? RECURRING_USAGE_PATTERN : 'UNSCHEDULED_POSTPAID') : undefined,
+    // The one the payer approved, as the setup token says; `recurring` only when PayPal leaves it out.
+    usagePattern: what.kind === 'paypal' ? (approved ?? (a.recurring ? RECURRING_USAGE_PATTERN : 'UNSCHEDULED_POSTPAID')) : undefined,
     now: Date.now(),
   })
   // The same setup token saved again after the method was removed: PayPal has deleted it.
@@ -194,7 +199,7 @@ async function settleCharge(p: Payments, ctx: RunActionCtx, c: Checkout, order: 
     })
     return true
   }
-  await p.settlePaypalOrder(ctx, c.id, order)
+  await settlePaypalOrder(p, ctx, c.id, order)
   return true
 }
 
@@ -245,8 +250,8 @@ export async function chargePaypalNow(p: Payments, ctx: RunActionCtx & { schedul
       return
     }
     const retry = err instanceof ProcessorError && err.retryable
-    console.warn(`payments: PayPal charge of ${c.id} (try ${c.chargeAttempts + 1}) ${retry ? 'will be retried' : 'needs a person'}: ${errorText(err)}`)
-    return await note(errorText(err), retry)
+    console.warn(`payments: PayPal charge of ${c.id} (try ${c.chargeAttempts + 1}) ${retry ? 'will be retried' : 'needs a person'}: ${serverErrorText(err)}`)
+    return await note(serverErrorText(err), retry)
   }
   if (await settleCharge(p, ctx, c, order)) return
   await note(`PayPal left the charge ${order.status}.`, false, order.id)
@@ -259,15 +264,21 @@ const SEARCH_PAGES = 20
 
 const timeInNewYork = (ms: number) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(ms)
 
+const LOOK_IN_PAYPAL = 'Look for it in PayPal before giving it up.'
+
 /**
- * The capture PayPal made for this charge, found by its tag in Transaction Search (for a charge whose
- * order id never came back). Null when there is none yet, or PayPal refuses the search (403).
+ * The capture PayPal made for this charge, found by its tag in Transaction Search (for a charge whose order id never
+ * came back), searching only from just before the charge was made to an hour after its last try. Null only when the
+ * whole window was searched and nothing is there; a search PayPal refuses (403), one with more pages than are read, or
+ * a charge older than the search reaches is `incomplete` (why), as nothing paid can't be known.
  */
-async function taggedCapture(p: Payments, ctx: RunActionCtx, c: Checkout, now: number): Promise<FoundTransaction | null> {
-  const start = Math.max(c.createdAt - 5 * 60_000, now - 31 * DAY + 60_000)
+async function taggedCapture(p: Payments, ctx: RunActionCtx, c: Checkout, now: number): Promise<FoundTransaction | { incomplete: string } | null> {
+  const start = c.createdAt - 5 * 60_000
+  const end = Math.min((c.lastTriedAt ?? c.createdAt) + 60 * 60_000, now)
+  if (start < now - 31 * DAY + 60_000) return { incomplete: "This charge is older than PayPal's Transaction Search reaches (31 days)." }
   try {
     for (let page = 1; page <= SEARCH_PAGES; page++) {
-      const res = await p.withPaypal(ctx, (call) => searchTransactions(call, { start, end: now, page }))
+      const res = await p.withPaypal(ctx, (call) => searchTransactions(call, { start, end, page }))
       const hit = res.transactions.find((t) => {
         const tag = parseTag(t.customField)
         return tag?.app === p.app && tag.id === c.id && t.amountCents > 0 && (t.status === 'S' || t.status === 'P')
@@ -275,23 +286,23 @@ async function taggedCapture(p: Payments, ctx: RunActionCtx, c: Checkout, now: n
       if (hit) return hit
       if (page >= res.totalPages) return null
     }
-    return null
   } catch (err) {
-    if (err instanceof ProcessorError && err.status === 403) {
-      console.info('payments: PayPal Transaction Search isn’t enabled for this REST app, so a charge given up can’t be looked for there.')
-      return null
-    }
+    if (err instanceof ProcessorError && err.status === 403) return { incomplete: "PayPal's Transaction Search isn't enabled for this app, so this charge can't be looked for there." }
     throw err
   }
+  return { incomplete: 'PayPal has too many payments around this charge to be sure none of them is it.' }
 }
 
 /**
  * A person gives up on a PayPal charge whose outcome was unknown. An order PayPal made for it is
  * looked at first: captured means paid (settled instead). Without an order id, Transaction Search is
  * asked for a capture tagged with the charge; none there is only certain three hours after the last
- * try (PayPal's search lags that much), so until then giving up is refused, saying when to try again.
+ * try (PayPal's search lags that much), so until then giving up is refused, saying when to try again. A search that
+ * can't be complete (not enabled, too many payments, older than it reaches) refuses with code 'search_incomplete', unless
+ * `force`: the admin looked in PayPal themselves, and the reason recorded says so and names them.
  */
-export async function giveUpPaypalCharge(p: Payments, ctx: RunActionCtx, c: Checkout, who: string): Promise<{ status: string }> {
+export async function giveUpPaypalCharge(p: Payments, ctx: RunActionCtx, c: Checkout, who: string, o: { force?: boolean } = {}): Promise<{ status: string }> {
+  let reason = `Given up by ${who}: ${c.lastError ?? 'the charge didn’t complete'}`
   const now = Date.now()
   const statusNow = async () => ({ status: (await ctx.runQuery(p.component.checkouts.get, { id: c.id }))?.status ?? c.status })
   if (c.processorCheckoutId) {
@@ -300,11 +311,13 @@ export async function giveUpPaypalCharge(p: Payments, ctx: RunActionCtx, c: Chec
     if (await settleCharge(p, ctx, c, order)) return await statusNow()
   } else {
     const found = await taggedCapture(p, ctx, c, now)
-    if (found?.status === 'S') {
+    if (found && 'incomplete' in found) {
+      if (!o.force) throw new ConvexError({ code: 'search_incomplete', message: `${found.incomplete} ${LOOK_IN_PAYPAL}` })
+      reason = `Given up by ${who}, without a complete PayPal search (${found.incomplete}): ${c.lastError ?? 'the charge didn’t complete'}`
+    } else if (found?.status === 'S') {
       await ctx.runMutation(p.component.checkouts.settlePaid, { id: c.id, paymentRef: found.transactionId, paidCents: found.amountCents, now })
       return await statusNow()
-    }
-    if (found) {
+    } else if (found) {
       await ctx.runMutation(p.component.checkouts.markProcessing, { id: c.id, paymentRef: found.transactionId, now })
       return await statusNow()
     }
@@ -312,6 +325,6 @@ export async function giveUpPaypalCharge(p: Payments, ctx: RunActionCtx, c: Chec
     if (now < sure)
       throw new ConvexError(`PayPal can take up to three hours to show a payment, and none shows for this charge yet. Give up on it after ${timeInNewYork(sure)} (New York time), or retry it.`)
   }
-  await ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason: `Given up by ${who}: ${c.lastError ?? 'the charge didn’t complete'}`, now: Date.now() })
+  await ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason, now: Date.now() })
   return { status: 'failed' }
 }

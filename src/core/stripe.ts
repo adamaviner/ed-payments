@@ -5,7 +5,8 @@
 // 2026-11-16). That version removed `payment_method_types` from Checkout Sessions, so the method is
 // chosen with `allowed_payment_method_types`, which only offers methods enabled in the Dashboard.
 import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES, type SavedMethodType } from './savedMethods.js'
-import { ProcessorError, type Fetch, type Method } from './types.js'
+import { ProcessorError, processorTimeout, type Fetch, type Method } from './types.js'
+import { refundKey } from './keys.js'
 
 export * from './savedMethods.js'
 
@@ -57,11 +58,12 @@ export async function stripeCall<T>(keys: Pick<StripeKeys, 'secretKey'>, method:
   }
   let res: Response
   try {
-    res = await o.fetch(url, { method, headers, body })
+    res = await o.fetch(url, { method, headers, body, signal: processorTimeout() })
   } catch (err) {
     throw new ProcessorError('stripe', 0, `Stripe couldn’t be reached: ${err instanceof Error ? err.message : String(err)}`)
   }
   const json: unknown = await res.json().catch(() => null)
+  if (res.ok && (json === null || typeof json !== 'object')) throw new ProcessorError('stripe', 0, `Stripe answered ${res.status} with something that isn’t its JSON.`)
   if (!res.ok) {
     const error = (json as { error?: StripeErrorBody } | null)?.error
     const pi = error?.payment_intent
@@ -363,13 +365,12 @@ export const stripe = {
       'POST',
       '/v1/refunds',
       { payment_intent: r.paymentIntent, amount: r.amountCents, metadata: { app: r.app, refundId: r.refundId } },
-      { idempotencyKey: `refund-${r.refundId}`, ...o },
+      { idempotencyKey: refundKey(r.refundId, 0), ...o },
     ),
   retrieveRefund: (keys: Keys, id: string, o: StripeCallOptions) => stripeCall<StripeRefund>(keys, 'GET', `/v1/refunds/${encodeURIComponent(id)}`, undefined, o),
   /** Created at or after `sinceSec`, newest first, 100 a page. */
   listSessions: (keys: Keys, sinceSec: number, startingAfter: string | undefined, o: StripeCallOptions) =>
     stripeCall<StripeList<StripeSession>>(keys, 'GET', '/v1/checkout/sessions', { limit: 100, created: { gte: sinceSec }, starting_after: startingAfter }, o),
-  /** Every refund of one PaymentIntent (up to 100). */
   /** Every refund of a PaymentIntent, all pages. */
   refundsOf: async (keys: Keys, paymentIntent: string, o: StripeCallOptions): Promise<{ data: StripeRefund[] }> => ({
     data: await allPages((after) => stripeCall<StripeList<StripeRefund>>(keys, 'GET', '/v1/refunds', { payment_intent: paymentIntent, limit: 100, starting_after: after }, o)),

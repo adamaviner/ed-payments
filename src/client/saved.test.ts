@@ -328,6 +328,36 @@ describe('a method that isn’t saved for the payer', () => {
     expect(await calls('onFailed')).toHaveLength(1)
   })
 
+  test('another payer’s saved card is refused here (METHOD_NOT_SAVED), never sent to Stripe', async () => {
+    const { status, saved, charge } = setup()
+    await saved('u1')
+    const bens = await saved('u2')
+    const id = await charge(bens)
+    expect(await status(id)).toMatchObject({ status: 'failed', declineCode: 'METHOD_NOT_SAVED', declineKind: 'hard' })
+    expect(intentCalls()).toHaveLength(0)
+  })
+
+  test('a card removed while Stripe couldn’t detach it is never charged again (METHOD_REMOVED)', async () => {
+    const { t, status, saved, charge } = setup()
+    const pm = await saved()
+    stripe.refuse((c) => (c.path.endsWith('/detach') ? Response.json({ error: { type: 'api_error', message: 'Down' } }, { status: 500 }) : undefined))
+    await t.action(api.bids.remove, { user: 'u1', paymentMethodId: pm })
+    stripe.refuse()
+    const id = await charge(pm)
+    expect(await status(id)).toMatchObject({ status: 'failed', declineCode: 'METHOD_REMOVED', declineKind: 'hard' })
+    expect(intentCalls()).toHaveLength(0)
+  })
+
+  test('a card removed after its charge was recorded, before the charge ran, isn’t sent to Stripe (METHOD_REMOVED)', async () => {
+    const { t, status, saved, settle } = setup()
+    const pm = await saved()
+    const id = await t.mutation(api.bids.charge, { user: 'u1', bidId: 'b1', paymentMethodId: pm })
+    await t.action(api.bids.remove, { user: 'u1', paymentMethodId: pm })
+    await settle()
+    expect(await status(id)).toMatchObject({ status: 'failed', declineCode: 'METHOD_REMOVED', declineKind: 'hard' })
+    expect(intentCalls()).toHaveLength(0)
+  })
+
   test('the payer then pays on the app’s page with a new card (retryOnSession)', async () => {
     const { t, status, calls, settle, post } = setup()
     const id = await t.mutation(api.bids.charge, { user: 'nobody', bidId: 'b1', paymentMethodId: 'pm_gone' })
@@ -377,6 +407,34 @@ describe('refunds, disputes, sweep and the comparison cover saved-method charges
     const id = await t.mutation(api.bids.charge, { user: 'u1', bidId: 'b9', paymentMethodId: pm })
     // The scheduled try is dropped (as if its action died), and the sweep runs a quarter of an hour later.
     vi.setSystemTime(Date.now() + 15 * 60_000)
+    await t.action(internal.paymentsWorker.sweep, {})
+    expect((await status(id)).status).toBe('paid')
+  })
+
+  test('the sweep reaches a charge whose try died even with more open checkouts than one sweep reads ahead of it', async () => {
+    const { t, status, saved } = setup()
+    const pm = await saved()
+    const id = await t.mutation(api.bids.charge, { user: 'u1', bidId: 'b9', paymentMethodId: pm })
+    const now = Date.now()
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 201; i++)
+        await ctx.runMutation(app.components.payments.checkouts.create, {
+          app: 'test',
+          ref: { type: 'offering', id: `open-${i}` },
+          purpose: 'order',
+          description: 'A bowl',
+          amountCents: 2500,
+          processor: 'stripe',
+          method: 'card',
+          payer: { email: 'ana@example.org' },
+          returnUrl: 'https://app.example.org/back',
+          cancelUrl: 'https://app.example.org/cancel',
+          expiresAt: now + 24 * 60 * 60_000,
+          callbacks: {},
+          now,
+        })
+    })
+    vi.setSystemTime(now + 15 * 60_000)
     await t.action(internal.paymentsWorker.sweep, {})
     expect((await status(id)).status).toBe('paid')
   })

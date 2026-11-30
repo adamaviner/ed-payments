@@ -7,12 +7,14 @@ import { ConvexError, v } from 'convex/values'
 import type { Doc } from './_generated/dataModel.js'
 import { mutation, query, type QueryCtx } from './_generated/server.js'
 import { method, networkRef, payer, processor, ref, scheduleCallbacks } from './schema.js'
-import { findSavedMethod } from './lib.js'
+import { findSavedMethod, openIssue } from './lib.js'
 import { METHOD_NOT_SAVED, METHOD_REMOVED } from '../core/declines.js'
 import { chargeTimeOf, isAnchorDay, periodOf } from '../core/schedule.js'
 import { scheduleView, LIVE, viewSchedule } from './scheduleView.js'
-import { HOUR, MAX_AHEAD_MS, VAULT_WAIT_MS, VAULT_CHECK_MS, load, type ScheduleChange, changed, unpaidFrom, restartAt } from './scheduleHelpers.js'
+import { DAY, HOUR, scheduleIssueKey, MAX_AHEAD_MS, VAULT_WAIT_MS, VAULT_CHECK_MS, load, type ScheduleChange, changed, unpaidFrom, restartAt, scheduleForThing } from './scheduleHelpers.js'
+import { sameValue } from '../core/values.js'
 import { failPeriod } from './schedulePeriods.js'
+import { TAKEN_FROM_LAPSED, openForRef, paidForRef, takenFromLapsed } from './chain.js'
 import { paypalSaved, takesFirstMethod, keepPaypalMethod, attach } from './scheduleMethod.js'
 
 // ── Making and reading ─────────────────────────────────────────────────────────────────────────
@@ -33,20 +35,37 @@ export const create = mutation({
     hourUTC: v.number(),
     retryDays: v.array(v.number()),
     firstChargeAt: v.number(),
+    /** The first charge time the app gave, as it gave it (firstChargeAt is it or now): a repeat start must give the same. */
+    firstChargeAsked: v.optional(v.number()),
     callbacks: scheduleCallbacks,
     context: v.optional(v.any()),
     now: v.number(),
   },
-  returns: v.string(),
-  handler: async (ctx, { now, firstChargeAt, ...a }) => {
+  returns: v.object({ id: v.string(), created: v.boolean(), lastCheckoutId: v.union(v.string(), v.null()) }),
+  handler: async (ctx, { now, firstChargeAt, firstChargeAsked, ...a }) => {
     if (!Number.isInteger(a.amountCents) || a.amountCents < 1) throw new ConvexError('A schedule needs an amount of at least one cent.')
     if (!isAnchorDay(a.anchorDay)) throw new ConvexError('A schedule’s day of the month must be 1 to 28.')
     if (!Number.isInteger(a.hourUTC) || a.hourUTC < 0 || a.hourUTC > 23) throw new ConvexError('A schedule’s hour must be 0 to 23 (UTC).')
     if (firstChargeAt > now + MAX_AHEAD_MS) throw new ConvexError('A schedule can’t start more than two years ahead.')
     if (a.retryDays.some((d) => !(d > 0)) || a.retryDays.some((d, i) => i > 0 && d <= a.retryDays[i - 1])) throw new ConvexError('Retry days must be positive and increasing.')
+    // One schedule per thing, decided here so a double submit makes one. A first payment's start (no method yet) is
+    // refused by checkouts.createForRef instead, which also counts the thing's checkouts.
+    const live = a.paymentMethodId ? await scheduleForThing(ctx, a) : null
+    if (live) {
+      if (!sameSchedule(live, { ...a, firstChargeAsked: laterThan(firstChargeAsked, live.createdAt) })) throw new ConvexError('This already has a schedule. Change or cancel that one instead.')
+      return { id: live._id, created: false, lastCheckoutId: live.lastCheckoutId ?? null }
+    }
+    // One payment per thing, as createForRef decides it: a started payment paid or on its way refuses; an open one isn't
+    // joined (a schedule on a saved method charges off-session, not on that page), so it refuses too.
+    if (a.paymentMethodId) {
+      const paid = await paidForRef(ctx, a)
+      if (paid) throw new ConvexError(paid === 'paid' ? 'This is already paid.' : 'A payment for this is already on its way.')
+      if (await openForRef(ctx, a)) throw new ConvexError('A payment for this is already open on another page. Finish it there, or close it first.')
+    }
     const at = Math.max(firstChargeAt, now)
-    return await ctx.db.insert('schedules', {
+    const id = await ctx.db.insert('schedules', {
       ...a,
+      firstChargeAsked: laterThan(firstChargeAsked, now),
       interval: 'month',
       status: a.paymentMethodId ? 'active' : 'starting',
       nextChargeAt: at,
@@ -57,8 +76,32 @@ export const create = mutation({
       createdAt: now,
       updatedAt: now,
     })
+    return { id, created: true, lastCheckoutId: null }
   },
 })
+
+/**
+ * A first charge time the app gave, kept only when later than the start: one at or before it is "now", the same as none, so
+ * a repeat start that leaves it out (or gave the time it started) matches whenever it comes, and a later one must be the same.
+ */
+const laterThan = (asked: number | undefined, start: number) => (asked !== undefined && asked > start ? asked : undefined)
+
+/** The same schedule asked for again (a double submit, a retried action): every field the app gave matches, as a reused charge key's must. */
+const sameSchedule = (
+  s: Doc<'schedules'>,
+  a: Omit<Doc<'schedules'>, '_id' | '_creationTime' | 'interval' | 'status' | 'nextChargeAt' | 'period' | 'firstPeriod' | 'periodAttempts' | 'failures' | 'createdAt' | 'updatedAt'>,
+) =>
+  s.owner.type === a.owner.type &&
+  s.owner.id === a.owner.id &&
+  s.paymentMethodId === a.paymentMethodId &&
+  s.amountCents === a.amountCents &&
+  s.anchorDay === a.anchorDay &&
+  s.firstChargeAsked === a.firstChargeAsked &&
+  s.description === a.description &&
+  s.processor === a.processor &&
+  s.method === a.method &&
+  sameValue(s.payer, a.payer) &&
+  sameValue(s.context ?? null, a.context ?? null)
 
 /** A starting schedule whose first checkout couldn't even be made (the app's call threw): gone, as if never asked for. */
 export const discard = mutation({
@@ -253,6 +296,24 @@ export const claim = mutation({
 })
 
 /**
+ * The worker couldn't make a claimed charge (it threw before any checkout existed), so the schedule leaves the due range
+ * rather than staying first in it: tried again in an hour, then once a day, with a schedule_error issue open for a person
+ * (the app's context validator changed, say). A checkout made for it later clears both (noteScheduleCheckout).
+ */
+export const chargeNotMade = mutation({
+  args: { id: v.string(), app: v.string(), error: v.string(), now: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { id, app, error, now }) => {
+    const s = await owned(ctx, id, app)
+    if (!LIVE.has(s.status)) return null
+    await ctx.db.patch(s._id, { nextChargeAt: now + (s.chargeErrorAt === undefined ? HOUR : DAY), chargeErrorAt: s.chargeErrorAt ?? now, updatedAt: now })
+    const detail = `Schedule ${s._id}'s charge for ${s.period} couldn't be made (tried again ${s.chargeErrorAt === undefined ? 'in an hour' : 'tomorrow'}): ${error}`
+    await openIssue(ctx, { kind: 'schedule_error', key: scheduleIssueKey(s._id), processor: s.processor, detail, now })
+    return null
+  },
+})
+
+/**
  * The method a starting schedule's first payment saved (Stripe's setup_future_usage, PayPal's vault
  * with purchase), recorded as the owner's saved method and the schedule's. Repeats change nothing.
  */
@@ -417,6 +478,7 @@ export const update = mutation({
       if (a.method) patch.method = a.method
       changes.push('method')
       if (s.status === 'past_due') Object.assign(patch, { status: 'active', nextChargeAt: now, failures: 0, firstFailedAt: undefined })
+      if (s.status === 'lapsed' && (await takenFromLapsed(ctx, s))) throw new ConvexError(TAKEN_FROM_LAPSED)
       if (s.status === 'lapsed') Object.assign(patch, { status: 'active', failures: 0, firstFailedAt: undefined, endReason: undefined, endedAt: undefined, periodAttempts: 0, ...restartAt(s, now) })
     }
     await ctx.db.patch(s._id, patch)
@@ -447,6 +509,7 @@ export const resume = mutation({
   handler: async (ctx, { id, app, by, now, at }) => {
     const s = await owned(ctx, id, app)
     if (s.status !== 'paused' && s.status !== 'lapsed') throw new ConvexError(`A ${s.status} schedule can’t be resumed.`)
+    if (s.status === 'lapsed' && (await takenFromLapsed(ctx, s))) throw new ConvexError(TAKEN_FROM_LAPSED)
     if (at !== undefined && at > now + MAX_AHEAD_MS) throw new ConvexError('A schedule can’t start more than two years ahead.')
     await ctx.db.patch(s._id, {
       status: 'active',

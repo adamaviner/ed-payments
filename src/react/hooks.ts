@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 /**
  * A ref that always holds the latest value, for callbacks handed to a processor's SDK once (buttons
- * rendered once per order, fields once per style), so they never call a stale prop.
+ * rendered once per order, fields once per style), so they never call a stale prop. Written in a layout effect, before
+ * the browser paints and before any passive effect, so no SDK callback in between reads the props of the render before.
  */
 export function useLatest<T>(value: T) {
   const ref = useRef(value)
-  useEffect(() => {
+  useLayoutEffect(() => {
     ref.current = value
   })
   return ref

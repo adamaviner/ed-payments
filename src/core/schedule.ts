@@ -1,7 +1,6 @@
 // The calendar of a monthly schedule, in UTC: each period is a month ('YYYY-MM'), charged on the
 // schedule's anchor day (1-28, so every month has one) at a set hour. Failed charges are retried a
-// few days after the first failure; one refused for insufficient funds is moved to the 1st or 15th
-// (common paydays) when one comes soon after, to recover more of what a smart retry would.
+// few days after the first failure, the same days whatever the refusal (hard declines aren't retried).
 import type { DeclineKind } from './declines.js'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -10,8 +9,6 @@ const DAY = 24 * 60 * 60 * 1000
 export const DEFAULT_RETRY_DAYS: readonly number[] = [3, 5, 7]
 /** Default hour (UTC) charges are made: 15:00 UTC is 10 or 11 in the morning in New York. */
 export const DEFAULT_CHARGE_HOUR_UTC = 15
-/** How far a retry for insufficient funds may be moved to reach the 1st or 15th of a month. */
-const PAYDAY_SLACK_DAYS = 4
 
 export interface ScheduleClock {
   anchorDay: number
@@ -55,20 +52,9 @@ export function isAnchorDay(n: number): boolean {
  * When to try a failed period again: `failures` refusals so far, the first at `firstFailedAt`.
  * Null when the retries are used up (the schedule lapses). Hard declines aren't retried at all.
  */
-export function retryTime(o: { firstFailedAt: number; failures: number; kind: DeclineKind; retryDays: readonly number[]; hourUTC: number }): number | null {
+export function retryTime(o: { firstFailedAt: number; failures: number; kind: DeclineKind; retryDays: readonly number[] }): number | null {
   if (o.kind === 'hard') return null
   const offset = o.retryDays[o.failures - 1]
   if (offset === undefined) return null
-  const at = o.firstFailedAt + offset * DAY
-  if (o.kind !== 'insufficient_funds') return at
-  // The next 1st or 15th at the charge hour, if it is close enough to wait for.
-  for (let d = 0; d <= PAYDAY_SLACK_DAYS; d++) {
-    const day = new Date(at + d * DAY)
-    const date = day.getUTCDate()
-    if (date === 1 || date === 15) {
-      const payday = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), date, o.hourUTC)
-      if (payday >= at) return payday
-    }
-  }
-  return at
+  return o.firstFailedAt + offset * DAY
 }

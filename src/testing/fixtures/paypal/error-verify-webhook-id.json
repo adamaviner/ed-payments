@@ -1,0 +1,15 @@
+{
+  "_source": "PayPal sandbox, captured 2026-11-30 (400): POST /v1/notifications/verify-webhook-signature with webhook_id WH-SANDBOX-MADEUP",
+  "name": "INVALID_REQUEST",
+  "message": "Request is not well-formed, syntactically incorrect, or violates schema.",
+  "debug_id": "f898765fd2434",
+  "details": [
+    {
+      "field": "/webhook_id",
+      "value": "WH-SANDBOX-MADEUP",
+      "location": "body",
+      "issue": "must match \"^[a-zA-Z0-9]+$\""
+    }
+  ],
+  "links": []
+}

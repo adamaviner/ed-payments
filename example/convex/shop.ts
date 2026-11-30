@@ -1,25 +1,32 @@
 // A small shop: an item bought through Stripe Checkout or PayPal, and a bid charged later with a saved
 // card. The app prices on the server, keeps its own records (orders, bids) and is told what happened
 // through the callbacks below, each run inside the transaction that records the payment.
-import { paidReturns, type PaidResult, type StartedEmbedded } from '@earthdance/payments'
-import { ConvexError, v } from 'convex/values'
+import { paidReturns, refuse, type PaidResult, type StartedEmbedded } from '@earthdance/payments'
+import { v } from 'convex/values'
 import { internal } from './_generated/api.js'
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx } from './_generated/server.js'
 import { payments } from './payments.js'
 
 const PRICE_CENTS = 2500
 
+/**
+ * Who takes the item's payment: the library's quote for the method (a card to the cheaper processor of those with keys, a
+ * bank account to Stripe), never picked by hand.
+ */
+const quoted = (card: boolean) => payments.quote({ amountCents: PRICE_CENTS, method: card ? 'card' : 'ach', coverFee: false })
+
 /** Buying an item: priced here, never taken from the browser. */
 export const buy = action({
   args: { itemId: v.string(), email: v.string(), card: v.boolean() },
   handler: async (ctx, { itemId, email, card }): Promise<{ redirectUrl: string }> => {
+    const { processor, method, totalCents } = quoted(card)
     const { redirectUrl } = await payments.start(ctx, {
       ref: { type: 'item', id: itemId },
       purpose: 'order',
       description: `Item ${itemId}`,
-      amountCents: PRICE_CENTS,
-      processor: card ? 'paypal' : 'stripe',
-      method: card ? 'card' : 'ach',
+      amountCents: totalCents,
+      processor,
+      method,
       payer: { email },
       returnPath: `/items/${itemId}/thanks`,
       cancelPath: `/items/${itemId}`,
@@ -30,32 +37,34 @@ export const buy = action({
 })
 
 /**
- * The same purchase paid on the app's own page (src/EmbeddedCheckout.tsx): PayPal's buttons for a card,
- * Stripe's embedded Checkout for a bank account. The browser gets what it needs to show them.
+ * The same purchase paid on the app's own page (src/EmbeddedCheckout.tsx): PayPal's buttons or Stripe's embedded
+ * Checkout, for the processor the quote gives. The browser gets what it needs to show them.
  */
 export const buyHere = action({
   args: { itemId: v.string(), email: v.string(), card: v.boolean() },
-  handler: async (ctx, { itemId, email, card }): Promise<StartedEmbedded> =>
-    await payments.start(ctx, {
+  handler: async (ctx, { itemId, email, card }): Promise<StartedEmbedded> => {
+    const { processor, method, totalCents } = quoted(card)
+    return await payments.start(ctx, {
       ref: { type: 'item', id: itemId },
       purpose: 'order',
       description: `Item ${itemId}`,
-      amountCents: PRICE_CENTS,
-      processor: card ? 'paypal' : 'stripe',
-      method: card ? 'card' : 'ach',
+      amountCents: totalCents,
+      processor,
+      method,
       payer: { email },
       returnPath: `/items/${itemId}/thanks`,
       cancelPath: `/items/${itemId}`,
       context: { itemId },
       ui: 'embedded',
-    }),
+    })
+  },
 })
 
 // ── Bids: a card saved now, charged when the auction ends ─────────────────────────────────────
 
 async function signedIn(ctx: { auth: { getUserIdentity(): Promise<{ subject: string; email?: string } | null> } }) {
   const me = await ctx.auth.getUserIdentity()
-  if (!me) throw new ConvexError('Sign in to bid.')
+  if (!me) refuse('Sign in to bid.')
   return me
 }
 
@@ -134,7 +143,7 @@ export const placeBid = action({
 export const recordBid = internalMutation({
   args: { userId: v.string(), itemId: v.string(), amountCents: v.number(), paymentMethodId: v.string() },
   handler: async (ctx, a) => {
-    if (!Number.isInteger(a.amountCents) || a.amountCents < 100) throw new ConvexError('Bid at least a dollar.')
+    if (!Number.isInteger(a.amountCents) || a.amountCents < 100) refuse('Bid at least a dollar.')
     await ctx.db.insert('bids', { ...a, status: 'placed' })
   },
 })
@@ -187,7 +196,7 @@ export const retryableCheckout = internalQuery({
   args: { bidId: v.id('bids'), userId: v.string() },
   handler: async (ctx, { bidId, userId }): Promise<string> => {
     const bid = await ctx.db.get(bidId)
-    if (!bid || bid.userId !== userId || bid.status !== 'payment_failed' || !bid.checkoutId) throw new ConvexError('This bid isn’t waiting for your payment.')
+    if (!bid || bid.userId !== userId || bid.status !== 'payment_failed' || !bid.checkoutId) refuse('This bid isn’t waiting for your payment.')
     return bid.checkoutId
   },
 })
@@ -274,7 +283,7 @@ export const becomeAdmin = mutation({
   args: { name: v.string() },
   handler: async (ctx, { name }) => {
     const me = await ctx.auth.getUserIdentity()
-    if (!me || process.env.EXAMPLE_ALLOW_SELF_ADMIN !== 'true') throw new ConvexError('Not allowed.')
+    if (!me || process.env.EXAMPLE_ALLOW_SELF_ADMIN !== 'true') refuse('Not allowed.')
     await ctx.db.insert('admins', { tokenIdentifier: me.tokenIdentifier, name })
   },
 })

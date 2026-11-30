@@ -10,283 +10,42 @@
 // first (checkoutReturnToken with useCheckoutReturn for a payment, useStripeSetupReturn for a saved
 // method) and shows the outcome instead of the form. A form that read the return itself would only
 // see it if the page could still show the form, which a page for an already paid payment can't.
-//
-// The Elements options come from the same constants as the server's intents (core/savedMethods.ts),
-// because Stripe refuses to confirm an intent whose method types or options differ from the form's.
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES, stripeMethodType, type SavedMethodType } from '../core/savedMethods.js'
-import type { SavedMethodKind } from '../core/types.js'
-import { loadScript, STRIPE_JS, useReportLoad, useSlow, type Load } from './embedded.js'
-import { errorMessage } from './errors.js'
+import { ConvexError } from 'convex/values'
+import { type ReactNode, type RefObject, useRef, useState } from 'react'
+import { useReportBusy, useReportLoad, type Load } from './embedded.js'
+import { payerMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
+import {
+  billingFor,
+  ELEMENT_OPTIONS,
+  methodIdOf,
+  onPagePaymentElementsOptions,
+  PAYER_FIELDS,
+  retryPaymentElementsOptions,
+  saveMethodElementsOptions,
+  type Form,
+  type Payer,
+  type PaymentIntent,
+  type StripeAppearance,
+  type StripeError,
+} from './stripeElements.js'
 import { Button, cn, ErrorNote } from './ui.js'
+import { usePaymentElement } from './usePaymentElement.js'
+import type { SavedMethodKind } from '../core/types.js'
 import type { OnPagePayment } from '../client/index.js'
 
-/**
- * Stripe's Appearance API (https://docs.stripe.com/elements/appearance-api): a theme ('stripe',
- * 'night', 'flat'), variables and rules. Stripe's frames can't see the page's CSS or its theme, so
- * colors are literal; pass the dark ones when the page is dark.
- */
-export interface StripeAppearance {
-  theme?: 'stripe' | 'night' | 'flat'
-  variables?: Record<string, string>
-  rules?: Record<string, Record<string, string>>
-  labels?: 'above' | 'floating'
-}
+/** Said in place of the form while there is no amount to pay yet (amountCents 0, or not a whole number of cents). */
+export const NO_AMOUNT_NOTE = 'The payment form shows once there is an amount to pay.'
 
-/** The Elements options for a deferred intent (https://docs.stripe.com/payments/accept-a-payment-deferred). */
-export interface StripeElementsOptions {
-  mode: 'setup' | 'payment'
-  currency: 'usd'
-  amount?: number
-  setupFutureUsage?: 'off_session'
-  allowedPaymentMethodTypes: SavedMethodType[]
-  paymentMethodOptions: Partial<typeof SAVED_METHOD_OPTIONS>
-  appearance?: StripeAppearance
-}
-
-// The parts of Stripe.js used here (https://docs.stripe.com/js).
-interface StripeError {
-  message?: string
-}
-/** The Payment Element's own options: the order of the tabs, and the billing details it doesn't ask for. */
-interface ElementOptions {
-  paymentMethodOrder: string[]
-  fields?: { billingDetails: { name: 'never'; email: 'never' } }
-}
-/** What the Payment Element starts with (https://docs.stripe.com/js/elements_object/create_payment_element): Link's email box reads the email. */
-interface DefaultValues {
-  billingDetails: { name: string; email: string }
-}
-interface PaymentElement {
-  mount(el: HTMLElement): void
-  update(o: { defaultValues: DefaultValues }): void
-  destroy(): void
-  on(event: 'ready' | 'change' | 'loaderror', handler: (e: { error?: StripeError }) => void): void
-}
-interface Elements {
-  create(type: 'payment', o: ElementOptions & { defaultValues?: DefaultValues }): PaymentElement
-  submit(): Promise<{ error?: StripeError }>
-  /** Since Stripe.js dahlia, a Promise settled once every element has the change. */
-  update(o: { appearance?: StripeAppearance; amount?: number } | InPlace): void | Promise<unknown>
-}
-interface Confirm {
-  elements: Elements
-  clientSecret: string
-  redirect: 'if_required'
-  confirmParams: { return_url: string; payment_method_data?: { billing_details: Payer } }
-}
-type SetupIntent = { status: string; payment_method: string | { id: string } | null }
-type PaymentIntent = { id?: string; status: string }
-interface StripeJs {
-  elements(o: StripeElementsOptions): Elements
-  confirmSetup(o: Confirm): Promise<{ error?: StripeError; setupIntent?: SetupIntent }>
-  confirmPayment(o: Confirm): Promise<{ error?: StripeError; paymentIntent?: PaymentIntent }>
-  retrieveSetupIntent(clientSecret: string): Promise<{ error?: StripeError; setupIntent?: SetupIntent }>
-}
-const stripeJs = () => (window as unknown as { Stripe?: (publishableKey: string) => StripeJs }).Stripe
-
-/** The method options for these types only, e.g. none for a card alone. */
-const optionsFor = (types: readonly SavedMethodType[]) =>
-  Object.fromEntries(Object.entries(SAVED_METHOD_OPTIONS).filter(([type]) => (types as readonly string[]).includes(type))) as Partial<typeof SAVED_METHOD_OPTIONS>
-
-/**
- * For saving a method of these kinds (all of them when empty), the same as the SetupIntent
- * payments.setupPaymentMethod makes for them: usage off_session, bank accounts verified at once.
- */
-export function saveMethodElementsOptions(methods: readonly SavedMethodKind[], appearance?: StripeAppearance): StripeElementsOptions {
-  const types = methods.length ? methods.map(stripeMethodType) : [...SAVED_METHOD_TYPES]
-  return { mode: 'setup', currency: 'usd', setupFutureUsage: 'off_session', allowedPaymentMethodTypes: types, paymentMethodOptions: optionsFor(types), appearance }
-}
-
-/** For paying amountCents on the page, the same as the PaymentIntent payments.retryOnSession makes: a card or a bank account. */
-export function retryPaymentElementsOptions(amountCents: number, appearance?: StripeAppearance): StripeElementsOptions {
-  const types = [...SAVED_METHOD_TYPES]
-  return { mode: 'payment', currency: 'usd', amount: amountCents, allowedPaymentMethodTypes: types, paymentMethodOptions: optionsFor(types), appearance }
-}
-
-/**
- * For a new payment of amountCents made at the press (payments.start or startScheduleCheckout with ui 'onPage'): the
- * same as the PaymentIntent the library makes for it, a card or a bank account, saved for later on a schedule's first payment.
- */
-export function onPagePaymentElementsOptions(amountCents: number, o: { saveForLater?: boolean; methods?: readonly SavedMethodKind[] } = {}, appearance?: StripeAppearance): StripeElementsOptions {
-  const types = o.methods?.length ? o.methods.map(stripeMethodType) : [...SAVED_METHOD_TYPES]
-  const options: StripeElementsOptions = { mode: 'payment', currency: 'usd', amount: amountCents, allowedPaymentMethodTypes: types, paymentMethodOptions: optionsFor(types), appearance }
-  return o.saveForLater ? { ...options, setupFutureUsage: 'off_session' } : options
-}
-
-/** Card first, then the bank account (SAVED_METHOD_TYPES is in that order). */
-const ELEMENT_OPTIONS: ElementOptions = { paymentMethodOrder: [...SAVED_METHOD_TYPES] }
-
-/** With the payer given by the app: Stripe's fields don't ask their name and email again. */
-const PAYER_FIELDS: ElementOptions = { ...ELEMENT_OPTIONS, fields: { billingDetails: { name: 'never', email: 'never' } } }
-
-const defaultValuesFor = (payer: Payer): DefaultValues => ({ billingDetails: { name: payer.name, email: payer.email } })
-
-/** The payer's name and email on the payment method at the confirm, as Stripe needs them once its fields don't ask (a bank account's name, say). */
-const billingFor = (payer: Payer | undefined) => (payer ? { payment_method_data: { billing_details: { name: payer.name, email: payer.email } } } : {})
-
-type Form = { stripe: StripeJs; elements: Elements }
-
-/**
- * What elements.update changes on a mounted payment form (https://docs.stripe.com/js/elements_object/update), so a new
- * frequency or method keeps what the payer typed; null takes setupFutureUsage off again (Stripe.js's own types allow it).
- */
-type InPlace = Pick<StripeElementsOptions, 'allowedPaymentMethodTypes' | 'paymentMethodOptions'> & { setupFutureUsage: 'off_session' | null }
-
-/**
- * Loads Stripe.js and mounts a Payment Element in `box` for these options. Changing the options mounts
- * it again; changing only the appearance or the amount updates it in place, keeping what the payer typed, as does
- * changing the methods or setupFutureUsage when `inPlace` (a new payment's form, whose intent isn't made yet): held
- * while `hold` (a press under way, so the form stays what the intent is made for), mounted again if Stripe.js refuses
- * it, and `updated()` waits for one Stripe is still applying. A
- * payment form waits for an amount Stripe takes (a whole number of cents above zero) before it mounts, and an amount
- * that isn't one later leaves the form at the last one; `amountOk` says whether the current one is.
- */
-function usePaymentElement({
-  publishableKey,
-  options: { amount, ...options },
-  appearance,
-  onChange = () => {},
-  element = ELEMENT_OPTIONS,
-  inPlace = false,
-  hold = false,
-  payer,
-}: {
-  publishableKey: string
-  options: Omit<StripeElementsOptions, 'appearance'>
-  appearance?: StripeAppearance
-  /** The payer changed the fields. */
-  onChange?: () => void
-  /** The Payment Element's own options: its tabs' order, the billing details it doesn't ask for. */
-  element?: ElementOptions
-  /** A new payment's form, whose intent isn't made yet: new methods or setupFutureUsage are applied in place. */
-  inPlace?: boolean
-  /** A press is under way: changes in place wait, so the form stays what the intent is made for. */
-  hold?: boolean
-  /** The payer's name and email, filled in for Link and any field Stripe still shows; a new one is filled in in place. */
-  payer?: Payer
-}) {
-  const box = useRef<HTMLDivElement>(null)
-  const form = useRef<Form | null>(null)
-  // Set as soon as they are made, so a new appearance reaches a form still loading.
-  const elementsNow = useRef<Elements | null>(null)
-  const elementNow = useRef<PaymentElement | null>(null)
-  const [load, setLoad] = useState<Load>('loading')
-  useSlow(load, setLoad)
-  // Strings, so objects made fresh on every render don't mount the element again.
-  const { setupFutureUsage, allowedPaymentMethodTypes, paymentMethodOptions, ...fixed } = options
-  const changing: InPlace = { setupFutureUsage: setupFutureUsage ?? null, allowedPaymentMethodTypes, paymentMethodOptions }
-  // A change Stripe.js refused to make in place is part of the key, so the form is made again with it.
-  const [refusedChange, setRefusedChange] = useState<string | null>(null)
-  const optionsKey = JSON.stringify({ mount: inPlace ? fixed : options, refusedChange })
-  const changingKey = JSON.stringify(inPlace ? changing : null)
-  const elementKey = JSON.stringify(element)
-  const appearanceKey = JSON.stringify(appearance ?? {})
-  const defaultsKey = JSON.stringify(payer ? defaultValuesFor(payer) : null)
-  const amountOk = amount === undefined || (Number.isInteger(amount) && amount > 0)
-  const [lastAmount, setLastAmount] = useState(amount)
-  if (amountOk && amount !== lastAmount) setLastAmount(amount)
-  // Once there has been an amount, the form stays mounted through a moment without one (a field being retyped).
-  const [mountable, setMountable] = useState(amountOk)
-  if (amountOk && !mountable) setMountable(true)
-  const latest = useLatest({ appearanceKey, defaultsKey, lastAmount, onChange, changing })
-  // The settings a form was mounted with or last updated to, so the update effect leaves a new form alone.
-  const shown = useRef<string | null>(null)
-  const updating = useRef<Promise<unknown> | null>(null)
-
-  useEffect(() => {
-    void elementsNow.current?.update({ appearance: JSON.parse(appearanceKey) as StripeAppearance })
-  }, [appearanceKey])
-
-  useEffect(() => {
-    if (amount !== undefined && amountOk) void elementsNow.current?.update({ amount })
-  }, [amount, amountOk])
-
-  // The defaults a form was made with, so a new form isn't updated to what it already has.
-  const defaultsShown = useRef<string | null>(null)
-  useEffect(() => {
-    const element = elementNow.current
-    if (!element || defaultsKey === 'null' || defaultsShown.current === defaultsKey) return
-    defaultsShown.current = defaultsKey
-    element.update({ defaultValues: JSON.parse(defaultsKey) as DefaultValues })
-  }, [defaultsKey])
-
-  useEffect(() => {
-    const elements = elementsNow.current
-    if (hold || !elements || changingKey === 'null' || shown.current === null || shown.current === changingKey) return
-    shown.current = changingKey
-    const refused = (err: unknown) => {
-      console.error('payments: Stripe’s payment form couldn’t change in place, so it is made again:', err)
-      if (elementsNow.current === elements) setRefusedChange(changingKey)
-    }
-    try {
-      updating.current = Promise.resolve(elements.update(JSON.parse(changingKey) as InPlace)).catch(refused)
-    } catch (err) {
-      refused(err)
-    }
-  }, [changingKey, hold])
-
-  useEffect(() => {
-    if (!mountable) return undefined
-    let live = true
-    let element: PaymentElement | null = null
-    const failed = (err: unknown) => {
-      console.error('payments: Stripe’s payment form didn’t load:', err)
-      if (live) setLoad('failed')
-    }
-    loadScript(STRIPE_JS, 'Stripe').then(() => {
-      const make = stripeJs()
-      if (!live || !box.current) return
-      if (!make) return failed(new Error('Stripe.js loaded without Stripe.'))
-      try {
-        const stripe = make(publishableKey)
-        const { lastAmount: amountNow, appearanceKey: appearanceNow, defaultsKey: defaultsNow, changing: changingNow } = latest.current
-        const { setupFutureUsage: saveNow, ...typesNow } = changingNow
-        const elements = stripe.elements({
-          ...(JSON.parse(optionsKey) as { mount: StripeElementsOptions }).mount,
-          ...(inPlace ? { ...typesNow, ...(saveNow ? { setupFutureUsage: saveNow } : {}) } : {}),
-          ...(amountNow === undefined ? {} : { amount: amountNow }),
-          appearance: JSON.parse(appearanceNow) as StripeAppearance,
-        })
-        elementsNow.current = elements
-        if (inPlace) shown.current = JSON.stringify(changingNow)
-        const defaults = JSON.parse(defaultsNow) as DefaultValues | null
-        const made = elements.create('payment', { ...(JSON.parse(elementKey) as ElementOptions), ...(defaults ? { defaultValues: defaults } : {}) })
-        defaultsShown.current = defaultsNow
-        element = made
-        elementNow.current = made
-        made.on('ready', () => {
-          if (!live) return
-          form.current = { stripe, elements }
-          setLoad('ready')
-        })
-        made.on('change', () => latest.current.onChange())
-        made.on('loaderror', (e) => failed(e.error?.message ?? e))
-        made.mount(box.current)
-      } catch (err) {
-        failed(err)
-      }
-    }, failed)
-    return () => {
-      live = false
-      form.current = null
-      elementsNow.current = null
-      elementNow.current = null
-      element?.destroy()
-    }
-  }, [publishableKey, optionsKey, elementKey, latest, mountable, inPlace])
-
-  const updated = () => updating.current
-  return { box, form, load, amountOk, updated }
-}
-
-/** Loading and failure notes over the element, as PaypalCardFields has. */
-function LoadNote({ load }: { load: Load }) {
+/** Loading and failure notes over the element, as PaypalCardFields has; `waiting`: no amount yet, so nothing is loading. */
+function LoadNote({ load, waiting = false }: { load: Load; waiting?: boolean }) {
   if (load === 'failed') return <ErrorNote error="The payment form didn’t load. Reload the page, or use another way to pay." />
   if (load === 'ready') return null
-  return <p className="text-sm text-muted-foreground">Loading the payment form…</p>
+  return <p className="text-sm text-muted-foreground">{waiting ? NO_AMOUNT_NOTE : 'Loading the payment form…'}</p>
 }
+
+/** Stripe's error types that are the payer's to fix on the form (https://docs.stripe.com/api/errors#errors-type). */
+const PAYERS_TO_FIX: ReadonlySet<string> = new Set(['card_error', 'validation_error'])
 
 /** Stripe's message for a problem it reports, else `fallback`. */
 class Refused extends Error {}
@@ -294,7 +53,65 @@ const refused = (error: StripeError | undefined, fallback: string): never => {
   throw new Refused(error?.message || fallback)
 }
 
-const methodIdOf = (si: SetupIntent | undefined) => (typeof si?.payment_method === 'string' ? si.payment_method : (si?.payment_method?.id ?? null))
+/**
+ * One press at a time, and what it left to say under the form: Stripe's own words for a refusal (Refused), a
+ * ConvexError's for the app's, else `fallback`. A press does nothing before the form is ready, when not `ready`, or once `done()`.
+ */
+function usePress(fallback: string, done: () => boolean = () => false) {
+  const { busy, run } = useOneAtATime()
+  const [error, setError] = useState<string | null>(null)
+  const press = (form: RefObject<Form | null>, act: (f: Form) => Promise<void>, ready = true) =>
+    run(async () => {
+      const f = form.current
+      if (!f || done() || !ready) return
+      setError(null)
+      try {
+        await act(f)
+      } catch (err) {
+        setError(err instanceof Refused ? err.message : payerMessage(err, fallback))
+      }
+    })
+  return { busy, error, press }
+}
+
+/** The element's box with its loading note, the app's note, the press's error and the one button. */
+function StripeForm({
+  box,
+  load,
+  waiting,
+  note,
+  error,
+  disabled,
+  busy,
+  busyLabel,
+  submitLabel,
+  onSubmit,
+  className,
+}: {
+  box: RefObject<HTMLDivElement | null>
+  load: Load
+  waiting?: boolean
+  note?: string
+  error: string | null
+  disabled: boolean
+  busy: boolean
+  busyLabel: string
+  submitLabel: ReactNode
+  onSubmit: () => Promise<void>
+  className?: string
+}) {
+  return (
+    <div className={cn('flex flex-col gap-2', className)}>
+      <LoadNote load={load} waiting={waiting} />
+      <div ref={box} />
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
+      <ErrorNote error={error} />
+      <Button variant="default" className="h-9" disabled={disabled} onClick={() => void onSubmit()}>
+        {busy ? busyLabel : submitLabel}
+      </Button>
+    </div>
+  )
+}
 
 /** Where Stripe sends the payer back if a method needs a redirect (cards and instant bank verification don't). */
 const returnTo = (returnUrl: string | undefined) => returnUrl ?? window.location.href
@@ -342,11 +159,9 @@ export interface StripeSaveMethodProps {
 
 /** Stripe's Payment Element (card or bank account) and one button that saves the method, then calls onSaved. */
 export function StripeSaveMethod({ publishableKey, methods = [], createSetupIntent, onSaved, submitLabel, disabled, note, payer, appearance, returnUrl, className }: StripeSaveMethodProps) {
-  const { busy, run } = useOneAtATime()
-  const [error, setError] = useState<string | null>(null)
   // A method Stripe saved whose onSaved threw: used again rather than saving another, until the fields change.
   const saved = useRef<string | null>(null)
-  const { box, form, load } = usePaymentElement({
+  const element = usePaymentElement({
     publishableKey,
     options: saveMethodElementsOptions(methods),
     appearance,
@@ -354,6 +169,7 @@ export function StripeSaveMethod({ publishableKey, methods = [], createSetupInte
     element: payer ? PAYER_FIELDS : ELEMENT_OPTIONS,
     payer,
   })
+  const { busy, error, press } = usePress('The payment method couldn’t be saved. Please try again.')
   const latest = useLatest({ createSetupIntent, onSaved, payer })
 
   /** Checks the fields, then the SetupIntent, then Stripe confirms it (a bank login or 3-D Secure if needed). */
@@ -372,28 +188,24 @@ export function StripeSaveMethod({ publishableKey, methods = [], createSetupInte
   }
 
   const submit = () =>
-    run(async () => {
-      const f = form.current
-      if (!f) return
-      setError(null)
-      try {
-        saved.current ??= await saveMethod(f)
-        await latest.current.onSaved(saved.current)
-      } catch (err) {
-        setError(err instanceof Refused ? err.message : errorMessage(err, 'The payment method couldn’t be saved. Please try again.'))
-      }
+    press(element.form, async (f) => {
+      saved.current ??= await saveMethod(f)
+      await latest.current.onSaved(saved.current)
     })
 
   return (
-    <div className={cn('flex flex-col gap-2', className)}>
-      <LoadNote load={load} />
-      <div ref={box} />
-      {note && <p className="text-xs text-muted-foreground">{note}</p>}
-      <ErrorNote error={error} />
-      <Button variant="default" className="h-9" disabled={disabled || busy || load !== 'ready'} onClick={() => void submit()}>
-        {busy ? 'Saving…' : submitLabel}
-      </Button>
-    </div>
+    <StripeForm
+      box={element.box}
+      load={element.load}
+      note={note}
+      error={error}
+      disabled={!!disabled || busy || element.load !== 'ready'}
+      busy={busy}
+      busyLabel="Saving…"
+      submitLabel={submitLabel}
+      onSubmit={submit}
+      className={className}
+    />
   )
 }
 
@@ -415,7 +227,7 @@ export interface StripeRetryPaymentProps {
   /** Stripe took the payment ('succeeded') or a bank payment is on its way ('processing'); the library's callbacks record it. */
   onPaid: (outcome: RetryPaymentOutcome) => void
   /** The button's words, e.g. "Pay $120.00". */
-  submitLabel: string
+  submitLabel: ReactNode
   disabled?: boolean
   note?: string
   /** The payer's name and email, as for StripeSaveMethod: not asked again, Link's email filled in, put on the method that pays. */
@@ -430,18 +242,34 @@ export interface StripeRetryPaymentProps {
   returnUrl?: string
   /** How Stripe.js and the form are loading ('slow' or 'failed': the payer may need another way to pay). */
   onLoad?: (load: Load) => void
+  /** True while a press is under way. */
+  onBusy?: (busy: boolean) => void
   className?: string
 }
 
 /** Stripe's Payment Element and one button that pays a declined charge on the page (payments.retryOnSession). */
-export function StripeRetryPayment({ publishableKey, amountCents, createPayment, onPaid, submitLabel, disabled, note, payer, appearance, returnUrl, onLoad, className }: StripeRetryPaymentProps) {
-  const { busy, run } = useOneAtATime()
+export function StripeRetryPayment({
+  publishableKey,
+  amountCents,
+  createPayment,
+  onPaid,
+  submitLabel,
+  disabled,
+  note,
+  payer,
+  appearance,
+  returnUrl,
+  onLoad,
+  onBusy,
+  className,
+}: StripeRetryPaymentProps) {
   // A ref as well as state: a second press in the same tick must not pay again.
   const paidRef = useRef(false)
   const [paid, setPaid] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const { box, form, load } = usePaymentElement({ publishableKey, options: retryPaymentElementsOptions(amountCents), appearance, element: payer ? PAYER_FIELDS : ELEMENT_OPTIONS, payer })
-  useReportLoad(load, onLoad)
+  const element = usePaymentElement({ publishableKey, options: retryPaymentElementsOptions(amountCents), appearance, element: payer ? PAYER_FIELDS : ELEMENT_OPTIONS, payer })
+  const { busy, error, press } = usePress('The payment couldn’t be started. Please try again.', () => paidRef.current)
+  useReportLoad(element.load, onLoad)
+  useReportBusy(busy, onBusy)
   const latest = useLatest({ createPayment, onPaid, payer })
 
   const settle = (pi: PaymentIntent | undefined) => {
@@ -465,35 +293,20 @@ export function StripeRetryPayment({ publishableKey, amountCents, createPayment,
     settle(paymentIntent)
   }
 
-  const submit = () =>
-    run(async () => {
-      const f = form.current
-      if (!f || paidRef.current) return
-      setError(null)
-      try {
-        await pay(f)
-      } catch (err) {
-        setError(err instanceof Refused ? err.message : errorMessage(err, 'The payment couldn’t be started. Please try again.'))
-      }
-    })
-
   return (
-    <div className={cn('flex flex-col gap-2', className)}>
-      <LoadNote load={load} />
-      <div ref={box} />
-      {note && <p className="text-xs text-muted-foreground">{note}</p>}
-      <ErrorNote error={error} />
-      <Button variant="default" className="h-9" disabled={disabled || busy || paid || load !== 'ready'} onClick={() => void submit()}>
-        {busy ? 'Paying…' : submitLabel}
-      </Button>
-    </div>
+    <StripeForm
+      box={element.box}
+      load={element.load}
+      note={note}
+      error={error}
+      disabled={!!disabled || busy || paid || element.load !== 'ready'}
+      busy={busy}
+      busyLabel="Paying…"
+      submitLabel={submitLabel}
+      onSubmit={() => press(element.form, pay)}
+      className={className}
+    />
   )
-}
-
-/** Who is paying, as the app's own form already asked. */
-export interface Payer {
-  name: string
-  email: string
 }
 
 /** Stripe's return address with the PaymentIntent added, as Stripe adds it after a redirect, so one return page serves both. */
@@ -532,7 +345,7 @@ export interface StripeOnPagePaymentProps {
    */
   start: () => Promise<OnPagePayment>
   /** The button's words, e.g. "Give $25". */
-  submitLabel: string
+  submitLabel: ReactNode
   /**
    * Goes to the return page (onPage.returnUrl with ?payment_intent= added, as Stripe adds it after a redirect) once Stripe
    * took the payment or a bank payment is on its way. Default: a full page load. The page shows the outcome with
@@ -545,11 +358,32 @@ export interface StripeOnPagePaymentProps {
   appearance?: StripeAppearance
   /** How Stripe.js and the form are loading ('slow' or 'failed': offer the processor's own page, as OnPagePayment does). */
   onLoad?: (load: Load) => void
+  /** True while a press is under way (OnPagePayment holds its tabs then). */
+  onBusy?: (busy: boolean) => void
   className?: string
 }
 
 /** Said when the app's start made the payment for the other processor's fields (the app's choice changed under the form). */
 export const WRONG_PROCESSOR = 'This payment can’t be paid here. Reload the page and try again.'
+
+/**
+ * Confirms a new payment the app's start made, with the fields as the payer filled them in. Only the payer's own problem
+ * (a declined card, a field Stripe refused) is Refused, keeping them here to try again. Anything else may have reached
+ * Stripe (a lost connection, an intent already paid): it gives the PaymentIntent it can name, and the return page asks the
+ * server how it stands.
+ */
+async function confirmOnPage({ stripe, elements }: Form, onPage: Extract<OnPagePayment, { processor: 'stripe' }>, billing: Payer | undefined): Promise<PaymentIntent | undefined> {
+  const { error: stripeError, paymentIntent } = await stripe.confirmPayment({
+    elements,
+    clientSecret: onPage.clientSecret,
+    redirect: 'if_required',
+    confirmParams: { return_url: onPage.returnUrl, ...billingFor(billing) },
+  })
+  if (stripeError && PAYERS_TO_FIX.has(stripeError.type ?? '')) refused(stripeError, 'The payment didn’t go through. Please try again.')
+  if (!stripeError && !outcomeOf(paymentIntent)) refused(undefined, 'The payment didn’t go through. Please try again.')
+  if (stripeError) console.warn('payments: Stripe’s confirm answered an error that isn’t a decline; the return page asks how it stands:', stripeError)
+  return paymentIntent ?? (stripeError?.payment_intent?.id ? { id: stripeError.payment_intent.id, status: '' } : undefined)
+}
 
 /**
  * Stripe's Payment Element for a new payment on the app's own page, with one button. Nothing is made at Stripe until
@@ -569,13 +403,13 @@ export function StripeOnPagePayment({
   note,
   appearance,
   onLoad,
+  onBusy,
   className,
 }: StripeOnPagePaymentProps) {
-  const { busy, run } = useOneAtATime()
   const paidRef = useRef(false)
   const [paid, setPaid] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const { box, form, load, amountOk, updated } = usePaymentElement({
+  const { busy, error, press } = usePress('The payment couldn’t be started. Please try again.', () => paidRef.current)
+  const element = usePaymentElement({
     publishableKey,
     options: onPagePaymentElementsOptions(amountCents, { saveForLater, methods }),
     appearance,
@@ -584,110 +418,37 @@ export function StripeOnPagePayment({
     inPlace: true,
     hold: busy,
   })
-  useReportLoad(load, onLoad)
+  useReportLoad(element.load, onLoad)
+  useReportBusy(busy, onBusy)
   const latest = useLatest({ start, payer, navigate })
 
-  const pay = async ({ stripe, elements }: Form) => {
-    await updated()
-    const checked = await elements.submit()
+  const pay = async (f: Form) => {
+    // The start of the press, read before anything is awaited: a change while the fields are checked doesn't make it another.
+    const { start: startPressed, payer: billing } = latest.current
+    await element.updated()
+    const checked = await f.elements.submit()
     if (checked.error) refused(checked.error, 'Check the payment details.')
-    const onPage = await latest.current.start()
-    if (onPage.processor !== 'stripe') throw new Error(WRONG_PROCESSOR)
-    const { error: stripeError, paymentIntent } = await stripe.confirmPayment({
-      elements,
-      clientSecret: onPage.clientSecret,
-      redirect: 'if_required',
-      confirmParams: { return_url: onPage.returnUrl, ...billingFor(latest.current.payer) },
-    })
-    if (stripeError) refused(stripeError, 'The payment didn’t go through. Please try again.')
-    if (!outcomeOf(paymentIntent)) refused(undefined, 'The payment didn’t go through. Please try again.')
+    const onPage = await startPressed()
+    if (onPage.processor !== 'stripe') throw new ConvexError(WRONG_PROCESSOR)
+    const paymentIntent = await confirmOnPage(f, onPage, billing)
     paidRef.current = true
     setPaid(true)
     navigateTo(latest.current.navigate, withPaymentIntent(onPage.returnUrl, paymentIntent))
   }
 
-  const submit = () =>
-    run(async () => {
-      const f = form.current
-      if (!f || paidRef.current || !amountOk) return
-      setError(null)
-      try {
-        await pay(f)
-      } catch (err) {
-        setError(err instanceof Refused ? err.message : errorMessage(err, 'The payment couldn’t be started. Please try again.'))
-      }
-    })
-
   return (
-    <div className={cn('flex flex-col gap-2', className)}>
-      <LoadNote load={load} />
-      <div ref={box} />
-      {note && <p className="text-xs text-muted-foreground">{note}</p>}
-      <ErrorNote error={error} />
-      <Button variant="default" className="h-9" disabled={disabled || busy || paid || !amountOk || load !== 'ready'} onClick={() => void submit()}>
-        {busy ? 'Paying…' : submitLabel}
-      </Button>
-    </div>
+    <StripeForm
+      box={element.box}
+      load={element.load}
+      waiting={element.waiting}
+      note={note}
+      error={error}
+      disabled={!!disabled || busy || paid || !element.amountOk || element.load !== 'ready'}
+      busy={busy}
+      busyLabel="Paying…"
+      submitLabel={submitLabel}
+      onSubmit={() => press(element.form, pay, element.amountOk)}
+      className={className}
+    />
   )
-}
-
-/**
- * How a save that needed a redirect ended. none: the address isn't a return from one. saved: Stripe
- * saved the method (savedMethods lists it from now on). processing: Stripe is still confirming it (some
- * bank accounts). failed: it wasn't saved. unknown: Stripe couldn't say, so the method may be saved:
- * don't invite the payer to save another before checking.
- */
-export type StripeSetupReturn = { state: 'none' } | { state: 'checking' } | { state: 'saved'; paymentMethodId: string } | { state: 'processing' } | { state: 'failed' } | { state: 'unknown' }
-
-const subscribeToHistory = (changed: () => void) => {
-  window.addEventListener('popstate', changed)
-  return () => window.removeEventListener('popstate', changed)
-}
-
-const setupSecretIn = (search: string) => new URLSearchParams(search).get('setup_intent_client_secret')
-
-const setupAnswer = (si: SetupIntent | undefined): StripeSetupReturn => {
-  const paymentMethodId = methodIdOf(si)
-  if (si?.status === 'succeeded' && paymentMethodId) return { state: 'saved', paymentMethodId }
-  if (si?.status === 'processing') return { state: 'processing' }
-  return si ? { state: 'failed' } : { state: 'unknown' }
-}
-
-/**
- * For the page Stripe sends a payer back to when saving a method with StripeSaveMethod needed a
- * redirect (rare: cards and instantly verified bank accounts finish on the page). Asks Stripe how the
- * SetupIntent in the address ended. Whatever the app's onSaved was going to do with the method (place a
- * bid, say) didn't happen, since the page that would have done it is gone: say so, and let the payer
- * finish with the saved method, which the app's own savedMethods call now offers.
- *
- * Pass `search` from the app's router (e.g. Next's useSearchParams().toString()); it is followed as it
- * changes. Without it the address is read from window.location (none on the server, so a server
- * render and the first client render agree), again on back and forward.
- */
-export function useStripeSetupReturn(publishableKey: string, search?: string): StripeSetupReturn {
-  const addressSearch = useSyncExternalStore(
-    subscribeToHistory,
-    () => window.location.search,
-    () => '',
-  )
-  const secret = setupSecretIn(search ?? addressSearch)
-  const [answered, setAnswered] = useState<{ secret: string; answer: StripeSetupReturn } | null>(null)
-  useEffect(() => {
-    if (!secret) return undefined
-    let live = true
-    const settle = (answer: StripeSetupReturn) => live && setAnswered({ secret, answer })
-    const ask = async () => {
-      await loadScript(STRIPE_JS, 'Stripe')
-      const make = stripeJs()
-      if (!make) return settle({ state: 'unknown' })
-      const { error, setupIntent } = await make(publishableKey).retrieveSetupIntent(secret)
-      settle(error ? { state: 'unknown' } : setupAnswer(setupIntent))
-    }
-    ask().catch(() => settle({ state: 'unknown' }))
-    return () => {
-      live = false
-    }
-  }, [secret, publishableKey])
-  if (!secret) return { state: 'none' }
-  return answered?.secret === secret ? answered.answer : { state: 'checking' }
 }

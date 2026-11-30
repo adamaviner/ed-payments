@@ -10,14 +10,15 @@ import { DEFAULT_CHARGE_HOUR_UTC, DEFAULT_RETRY_DAYS, anchorDayOf, isAnchorDay }
 import { isMethodFor, type Method, type Payer, type Processor, type Ref } from '../core/types.js'
 import type { Payments, RunActionCtx, RunMutationCtx, RunQueryCtx, SchedulerCtx, StartArgs, StartUi, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
 import { getOrderOrNull, orderVault } from '../core/paypal.js'
-import { MAX_START_OVERS, STALE_PRESS, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
+import { MAX_START_OVERS, STALE_PRESS, beginScheduleFirst, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
+import { chargeOffSession, chargeTarget } from './offSession.js'
 import { ensureCustomer, verifyOwner } from './saved.js'
 import { savePaypalMethod } from './paypalVault.js'
-import { cleanPayer, errorText, refuseChangedQuote, type Shown } from './util.js'
+import { cleanPayer, serverErrorText, refuseChangedQuote, type Shown } from './util.js'
 
 export type ScheduleView = NonNullable<Awaited<ReturnType<Payments['getSchedule']>>>
 
-export interface ScheduleBaseArgs<T> {
+interface ScheduleBaseArgs<T> {
   /** Whose saved method it charges, as for setupPaymentMethod (e.g. { type: 'donor', id }). */
   owner: Ref
   /** What it is for in the app, e.g. { type: 'monthlyDonation', id }; every charge carries it too. */
@@ -121,10 +122,10 @@ const clock = (p: Payments) => ({ hourUTC: p.options.schedules?.hourUTC ?? DEFAU
 export async function startSchedule<T>(p: Payments, ctx: SchedulerCtx, a: StartScheduleArgs<T>): Promise<{ scheduleId: string; checkoutId: string | null }> {
   checkBase(p, a)
   const callbacks = await handles(p)
-  const target = await p.chargeTarget(ctx, { owner: a.owner, paymentMethodId: a.paymentMethodId, stripeCustomerId: a.stripeCustomerId })
+  const target = await chargeTarget(p, ctx, { owner: a.owner, paymentMethodId: a.paymentMethodId, stripeCustomerId: a.stripeCustomerId })
   const now = Date.now()
   const firstChargeAt = Math.max(a.firstChargeAt ?? now, now)
-  const scheduleId = await ctx.runMutation(p.component.schedules.create, {
+  const made = await ctx.runMutation(p.component.schedules.create, {
     app: p.app,
     owner: a.owner,
     ref: a.ref,
@@ -138,12 +139,14 @@ export async function startSchedule<T>(p: Payments, ctx: SchedulerCtx, a: StartS
     anchorDay: a.anchorDay ?? anchorDayOf(firstChargeAt),
     ...clock(p),
     firstChargeAt,
+    firstChargeAsked: a.firstChargeAt,
     callbacks,
     context: a.context,
     now,
   })
-  const checkoutId = firstChargeAt <= now ? await chargeDue(p, ctx, scheduleId) : null
-  return { scheduleId, checkoutId }
+  if (!made.created) return { scheduleId: made.id, checkoutId: made.lastCheckoutId }
+  const checkoutId = firstChargeAt <= now ? await chargeDue(p, ctx, made.id) : null
+  return { scheduleId: made.id, checkoutId }
 }
 
 export async function startScheduleCheckout<T>(p: Payments, ctx: RunActionCtx, a: StartScheduleCheckoutArgs<T>): Promise<(StartedRedirect | StartedEmbedded | StartedOnPage) & { scheduleId: string }> {
@@ -184,7 +187,7 @@ async function startScheduleCheckoutOnce<T>(
     paypalCustomerId = (await ctx.runQuery(p.component.customers.paypalCustomer, { app: p.app, owner: a.owner })) ?? undefined
   }
   const now = Date.now()
-  const scheduleId = await ctx.runMutation(p.component.schedules.create, {
+  const { id: scheduleId } = await ctx.runMutation(p.component.schedules.create, {
     app: p.app,
     owner: a.owner,
     ref: a.ref,
@@ -203,7 +206,8 @@ async function startScheduleCheckoutOnce<T>(
   })
   const schedule = await ctx.runQuery(p.component.schedules.get, { id: scheduleId })
   try {
-    const started = await p.begin(
+    const started = await beginScheduleFirst(
+      p,
       ctx,
       {
         ref: a.ref,
@@ -236,35 +240,43 @@ async function startScheduleCheckoutOnce<T>(
 
 /** A schedule made for a first payment that didn't start (no checkout was made for it) is removed. */
 async function discard(p: Payments, ctx: RunActionCtx, scheduleId: string) {
-  await ctx.runMutation(p.component.schedules.discard, { id: scheduleId }).catch((e: unknown) => console.warn(`payments: couldn’t discard schedule ${scheduleId}: ${errorText(e)}`))
+  await ctx.runMutation(p.component.schedules.discard, { id: scheduleId }).catch((e: unknown) => console.warn(`payments: couldn’t discard schedule ${scheduleId}: ${serverErrorText(e)}`))
 }
 
 /**
  * Charges a schedule if it is due (the component decides, keyed by period), returning the checkout id,
  * or null when there was nothing to charge.
  */
-export async function chargeDue(p: Payments, ctx: SchedulerCtx, scheduleId: string): Promise<string | null> {
+async function chargeDue(p: Payments, ctx: SchedulerCtx, scheduleId: string): Promise<string | null> {
   const plan = await ctx.runMutation(p.component.schedules.claim, { id: scheduleId, app: p.app, now: Date.now() })
   if (plan.action === 'check_vault') {
     await checkPaypalVault(p, ctx, plan.orderId)
     return null
   }
   if (plan.action !== 'charge') return null
-  return await p.chargeOffSession(
-    ctx,
-    {
-      ref: plan.ref,
-      purpose: plan.purpose,
-      description: plan.description,
-      amountCents: plan.amountCents,
-      payer: plan.payer,
-      owner: plan.owner,
-      paymentMethodId: plan.paymentMethodId,
-      idempotencyKey: plan.key,
-      context: plan.context,
-    },
-    { scheduleId, schedulePeriod: plan.period },
-  )
+  try {
+    return await chargeOffSession(
+      p,
+      ctx,
+      {
+        ref: plan.ref,
+        purpose: plan.purpose,
+        description: plan.description,
+        amountCents: plan.amountCents,
+        payer: plan.payer,
+        owner: plan.owner,
+        paymentMethodId: plan.paymentMethodId,
+        idempotencyKey: plan.key,
+        context: plan.context,
+      },
+      { scheduleId, schedulePeriod: plan.period },
+    )
+  } catch (err) {
+    // Thrown before a checkout existed: nothing will settle the period, so the schedule is pushed back and a person told.
+    const made = await ctx.runQuery(p.component.checkouts.byChargeKey, { chargeKey: `${p.app}:${plan.key}` })
+    if (!made) await ctx.runMutation(p.component.schedules.chargeNotMade, { id: scheduleId, app: p.app, error: serverErrorText(err), now: Date.now() })
+    throw err
+  }
 }
 
 /**
@@ -282,7 +294,7 @@ async function checkPaypalVault(p: Payments, ctx: SchedulerCtx, orderId: string)
     if (!saved) return
     await ctx.runMutation(p.component.schedules.paypalTokenCreated, { app: p.app, orderId, paypal: paypalSavedArgs(saved), now: Date.now() })
   } catch (err) {
-    console.warn(`payments: couldn’t read PayPal order ${orderId} for its saved method; trying again later: ${errorText(err)}`)
+    console.warn(`payments: couldn’t read PayPal order ${orderId} for its saved method; trying again later: ${serverErrorText(err)}`)
   }
 }
 
@@ -295,7 +307,7 @@ export async function runSchedules(p: Payments, ctx: SchedulerCtx, o: { schedule
       if (await chargeDue(p, ctx, id)) out.charged++
     } catch (err) {
       out.errors++
-      console.error(`payments: charging schedule ${id} failed: ${errorText(err)}`)
+      console.error(`payments: charging schedule ${id} failed: ${serverErrorText(err)}`)
     }
   }
   return out
@@ -326,7 +338,7 @@ export async function changeScheduleMethod(
   if (s.status === 'cancelled') throw new ConvexError('This schedule was cancelled.')
   if (s.status === 'starting') throw new ConvexError('This schedule hasn’t started yet.')
   const saved = a.paypalSetupTokenId
-    ? await savePaypalMethod(p, ctx, { owner: s.owner, setupTokenId: a.paypalSetupTokenId, recurring: true, limitKey: a.limitKey })
+    ? await savePaypalMethod(p, ctx, { owner: s.owner, setupTokenId: a.paypalSetupTokenId, limitKey: a.limitKey })
     : await verifyOwner(p, ctx, { owner: s.owner, paymentMethodId: a.paymentMethodId ?? '' })
   return await updateSchedule(p, ctx, { scheduleId: s.id, paymentMethodId: saved.paymentMethodId, amountCents: a.amountCents, by: a.by })
 }
@@ -337,7 +349,7 @@ export async function updateSchedule(
   a: { scheduleId: string; amountCents?: number; paymentMethodId?: string; stripeCustomerId?: string; anchorDay?: number; description?: string; by?: string },
 ): Promise<ScheduleView> {
   const s = await mine(p, ctx, a.scheduleId)
-  const target = a.paymentMethodId ? await p.chargeTarget(ctx, { owner: s.owner, paymentMethodId: a.paymentMethodId, stripeCustomerId: a.stripeCustomerId }) : undefined
+  const target = a.paymentMethodId ? await chargeTarget(p, ctx, { owner: s.owner, paymentMethodId: a.paymentMethodId, stripeCustomerId: a.stripeCustomerId }) : undefined
   return await ctx.runMutation(p.component.schedules.update, {
     id: s.id,
     app: p.app,

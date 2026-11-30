@@ -29,6 +29,8 @@ interface Session {
   /** The Customer it was made for, and whether it saves what pays it (setup_future_usage). */
   customer: string | null
   saves: boolean
+  /** A bank payment that bounced: its PaymentIntent asks for another method again, as Stripe's does. */
+  bounced?: boolean
 }
 
 /**
@@ -80,11 +82,15 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
     const pi = typeof x.s.payment_intent === 'string' ? x.s.payment_intent : null
     if (!pi) return structuredClone(x.s)
     const base = fixture(stripeObjectFixtures.paymentIntent) as unknown as Record<string, unknown> & { latest_charge: Record<string, unknown> }
+    const paid = x.s.payment_status === 'paid'
+    // A complete, unpaid session's PaymentIntent is a bank payment on its way, or one that bounced.
+    const status = paid ? 'succeeded' : x.s.status === 'complete' && !x.bounced ? 'processing' : 'requires_payment_method'
     const intent = {
       ...base,
       id: pi,
+      status,
       amount: x.s.amount_total,
-      amount_received: x.s.amount_total,
+      amount_received: paid ? x.s.amount_total : 0,
       metadata: x.s.metadata,
       latest_charge: { ...base.latest_charge, payment_intent: pi, balance_transaction: { id: `txn_${pi}`, fee: x.fee } },
     }
@@ -148,6 +154,18 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
   function confirmWith(pi: StripePaymentIntent, pmId: string): { status: number; body: unknown } {
     const m = methods.get(pmId)
     if (!m) return { status: 400, body: { error: { type: 'invalid_request_error', code: 'resource_missing', message: `No such PaymentMethod: '${pmId}'` } } }
+    // A method attached to another Customer can't pay this Customer's intent.
+    if (m.pm.customer && typeof pi.customer === 'string' && m.pm.customer !== pi.customer)
+      return {
+        status: 400,
+        body: {
+          error: {
+            type: 'invalid_request_error',
+            param: 'payment_method',
+            message: `The PaymentMethod ${pmId} does not belong to the Customer you supplied ${pi.customer}. Please use this PaymentMethod with the Customer that it belongs to instead.`,
+          },
+        },
+      }
     pi.payment_method = pmId
     if (m.behaviour === 'decline' || m.behaviour === 'auth' || m.behaviour === 'insufficient' || m.behaviour === 'lost') {
       const err = fixture(m.behaviour === 'auth' ? stripeObjectFixtures.errorAuthenticationRequired : stripeObjectFixtures.errorCardDeclined) as unknown as { error: Record<string, unknown> }
@@ -526,8 +544,11 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
       }
       const x = session(id)
       x.s.payment_status = succeeded ? 'paid' : 'unpaid'
+      x.bounced = !succeeded
       const saved = typeof x.s.payment_intent === 'string' ? paymentIntents.get(x.s.payment_intent) : undefined
       if (saved && succeeded) paid(saved)
+      if (saved && !succeeded)
+        Object.assign(saved, { status: 'requires_payment_method', last_payment_error: { message: 'The customer’s bank account could not be debited.', code, decline_code: 'generic_decline' } })
       return await webhook(stripeEvent(succeeded ? 'checkout.session.async_payment_succeeded' : 'checkout.session.async_payment_failed', { ...x.s }))
     },
     /** The session ran out at Stripe. */

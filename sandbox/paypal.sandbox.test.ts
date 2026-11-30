@@ -95,7 +95,22 @@ test('the signature check asks PayPal and gets FAILURE for a made-up signature',
     'paypal-transmission-time': new Date().toISOString(),
   })
   const body = JSON.stringify({ id: `WH-${run}`, event_type: 'PAYMENT.CAPTURE.COMPLETED', resource: {} })
-  expect(await verifyPaypalWebhook({ ...keys, webhookId: process.env.SANDBOX_PAYPAL_WEBHOOK_ID || 'WH-SANDBOX-MADEUP' }, c.token, headers, body, o)).toBe(false)
+  expect(await verifyPaypalWebhook({ ...keys, webhookId: process.env.SANDBOX_PAYPAL_WEBHOOK_ID || 'SANDBOXMADEUP0000' }, c.token, headers, body, o)).toBe(false)
+})
+
+test('a webhook id that isn’t letters and digits gets 400 INVALID_REQUEST naming /webhook_id, not FAILURE (fakePaypal’s malformedWebhookId)', async () => {
+  const c = await call()
+  const headers = new Headers({
+    'paypal-auth-algo': 'SHA256withRSA',
+    'paypal-cert-url': 'https://api.sandbox.paypal.com/v1/notifications/certs/CERT-360caa42-fca2a594-a5cafa77',
+    'paypal-transmission-id': `sb-${run}-typo`,
+    'paypal-transmission-sig': 'bm90IGEgc2lnbmF0dXJl',
+    'paypal-transmission-time': new Date().toISOString(),
+  })
+  const body = JSON.stringify({ id: `WH-${run}`, event_type: 'PAYMENT.CAPTURE.COMPLETED', resource: {} })
+  const err = await verifyPaypalWebhook({ ...keys, webhookId: 'WH-SANDBOX-TYPO' }, c.token, headers, body, o).catch((e: unknown) => e)
+  expect(err).toBeInstanceOf(ProcessorError)
+  expect(err).toMatchObject({ status: 400, code: 'must match "^[a-zA-Z0-9]+$"', message: expect.stringMatching(/\/webhook_id/) })
 })
 
 test('Transaction Search answers, or refuses with 403 when the app lacks it', async () => {

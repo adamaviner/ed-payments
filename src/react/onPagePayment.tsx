@@ -8,28 +8,47 @@
 // (classNames over the library's defaults, the processors' frames styled from usePageTheme).
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { useQuery } from 'convex/react'
+import { ConvexError } from 'convex/values'
 import { quote, type QuoteInputs } from '../core/fees.js'
 import type { Method, Processor } from '../core/types.js'
 import type { OnPagePayment as OnPage, StartedOnPage, StartedRedirect } from '../client/index.js'
 import { Fallback, type Load } from './embedded.js'
-import { errorMessage } from './errors.js'
+import { payerMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import { PaypalCaptureButton } from './paypalButtons.js'
-import { StripeOnPagePayment, StripeRetryPayment, WRONG_PROCESSOR, type Payer, type RetryPaymentOutcome, type StripeAppearance } from './stripe.js'
+import { StripeOnPagePayment, StripeRetryPayment, WRONG_PROCESSOR, type RetryPaymentOutcome } from './stripe.js'
+import type { Payer, StripeAppearance } from './stripeElements.js'
 import type { CompleteReturnRef, QuoteInputsRef } from './types.js'
 import { cn, ErrorNote } from './ui.js'
 import { PaypalOnPagePayment, type PaypalFieldStyle } from './vault.js'
+
+/**
+ * What the page charges with a tab: the quote's total (what goes to start as `totalCents`, and to the server as `shown`),
+ * the processor's fee on it (the gross-up when the payer covers it) and the processor whose fields it shows. A retry's is
+ * the checkout's amount, with no fee.
+ */
+export interface OnPageQuote {
+  totalCents: number
+  feeCents: number
+  processor: Processor
+}
+
+/** Words for a tab, or a function of its quote, so the amount the payer reads is the one the page charges. */
+export type QuotedWords = ReactNode | ((q: OnPageQuote) => ReactNode)
 
 /** One tab: its method and the app's words for it. */
 export interface OnPagePaymentTab {
   method: Method
   label: ReactNode
-  /** The button's words, e.g. "Give $25". PayPal's tab has PayPal's own button, so its label is unused there. */
-  submitLabel: string
+  /**
+   * The button's words, e.g. "Give $25", or a function of the tab's quote (`({ totalCents }) => \`Give \${dollars(totalCents)}\``),
+   * fed from the same total the press sends as `shown`. PayPal's tab has PayPal's own button, so it is unused there.
+   */
+  submitLabel: string | ((q: OnPageQuote) => ReactNode)
   /** Said under the fields, e.g. "Charged every month until you cancel." */
   note?: string
-  /** Shown in the tab under its label, e.g. "Save $0.53 with bank". */
-  hint?: ReactNode
+  /** Shown in the tab under its label, e.g. "Save $0.53 with bank", or a function of the tab's quote (shown once the rates have come). */
+  hint?: QuotedWords
 }
 
 /**
@@ -159,14 +178,30 @@ function useCardProcessor(p: OnPagePaymentProps, inputs: QuoteInputs | null): Pr
   return p.retry ? 'stripe' : (now ?? last)
 }
 
-/** What the payer is charged with this method: the quote's total. */
-function totalFor(p: NewOnPagePaymentProps, inputs: QuoteInputs, method: Method, processor: Processor): number {
+/** What the payer is charged with this method: the quote's total and fee (an amount that isn't one yet is itself, with no fee). */
+function quoteFor(p: NewOnPagePaymentProps, inputs: QuoteInputs, method: Method, processor: Processor): OnPageQuote {
   try {
-    return quote({ amountCents: p.amountCents, method, coverFee: !!p.coverFee }, inputs.fees, { cardProcessors: [processor] }).totalCents
+    const q = quote({ amountCents: p.amountCents, method, coverFee: !!p.coverFee }, inputs.fees, { cardProcessors: [processor] })
+    return { totalCents: q.totalCents, feeCents: q.feeCents, processor }
   } catch {
-    return p.amountCents
+    return { totalCents: p.amountCents, feeCents: 0, processor }
   }
 }
+
+/** A tab's quote, once there is one: a new payment's from the server's rates, a retry's the checkout's amount. */
+function tabQuote(p: OnPagePaymentProps, inputs: QuoteInputs | null, method: Method, processor: Processor): OnPageQuote | null {
+  if (p.retry) return { totalCents: p.retry.amountCents, feeCents: 0, processor }
+  return inputs ? quoteFor(p, inputs, method, processor) : null
+}
+
+/** The app's words for a tab, called with its quote when they are a function of it (nothing until there is a quote). */
+const wordsFor = (w: QuotedWords, q: OnPageQuote | null): ReactNode => (typeof w === 'function' ? (q ? w(q) : null) : w)
+
+/** Which of the panel's forms shows (the React key it has), so what a form reported is read only while that form shows. */
+const formOf = (method: Method, processor: Processor) => (method === 'paypal' ? 'paypal-button' : processor === 'paypal' ? 'paypal-card' : 'stripe')
+
+/** What the form showing last reported: how it loads, and whether a press is under way. */
+type Reported = { form: string; load: Load; busy: boolean }
 
 const TAB = 'flex flex-1 flex-col items-center gap-0.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50'
 
@@ -194,10 +229,21 @@ function Picker({ props, inputs }: { props: OnPagePaymentProps; inputs: QuoteInp
   const tab = tabs.find((t) => t.method === wanted) ?? tabs[0]
   const cardProcessor = useCardProcessor(props, inputs)
   const lastRef = useRef<string | undefined>(undefined)
-  const [load, setLoad] = useState<Load>('loading')
+  const [reported, setReported] = useState<Reported | null>(null)
   if (!tab) return null
+  const processorOf = (m: Method): Processor => (m === 'card' ? (props.retry ? 'stripe' : cardProcessor) : m === 'ach' ? 'stripe' : 'paypal')
   const method = tab.method
-  const processor: Processor = method === 'card' ? cardProcessor : method === 'ach' ? 'stripe' : 'paypal'
+  const processor = processorOf(method)
+  const form = formOf(method, processor)
+  // A form that never reported (a note in its place, a form not shown yet) is loading and idle, whatever the last one said.
+  const mine = reported?.form === form ? reported : null
+  const load = mine?.load ?? 'loading'
+  const busy = mine?.busy ?? false
+  const report = {
+    onLoad: (l: Load) => setReported((r) => ({ form, load: l, busy: r?.form === form && r.busy })),
+    onBusy: (b: boolean) => setReported((r) => ({ form, load: r?.form === form ? r.load : 'loading', busy: b })),
+  }
+  const quoted = tabQuote(props, inputs, method, processor)
   const choose = (m: Method) => {
     setChosen(m)
     onMethodChange?.(m)
@@ -215,12 +261,12 @@ function Picker({ props, inputs }: { props: OnPagePaymentProps; inputs: QuoteInp
                 type="button"
                 role="tab"
                 aria-selected={selected}
-                disabled={props.disabled}
+                disabled={props.disabled || busy}
                 className={cn(TAB, selected ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground', c.tab, selected && c.selectedTab)}
                 onClick={() => choose(t.method)}
               >
                 <span>{t.label}</span>
-                {t.hint && <span className={cn('text-xs font-normal text-muted-foreground', c.hint)}>{t.hint}</span>}
+                <Hint words={t.hint} quote={t.hint === undefined ? null : tabQuote(props, inputs, t.method, processorOf(t.method))} className={c.hint} />
               </button>
             )
           })}
@@ -228,9 +274,9 @@ function Picker({ props, inputs }: { props: OnPagePaymentProps; inputs: QuoteInp
       )}
       <div role={tabs.length > 1 ? 'tabpanel' : undefined} className={c.panel}>
         {props.retry ? (
-          <RetryPanel p={props} tab={tab} onLoad={setLoad} />
+          <RetryPanel p={props} tab={tab} label={wordsFor(tab.submitLabel, quoted)} {...report} />
         ) : inputs ? (
-          <NewPanel p={props} inputs={inputs} tab={tab} processor={processor} lastRef={lastRef} onLoad={setLoad} />
+          <NewPanel p={props} inputs={inputs} tab={tab} label={wordsFor(tab.submitLabel, quoted)} processor={processor} lastRef={lastRef} {...report} />
         ) : (
           <p className="text-sm text-muted-foreground">Loading…</p>
         )}
@@ -242,24 +288,39 @@ function Picker({ props, inputs }: { props: OnPagePaymentProps; inputs: QuoteInp
   )
 }
 
+/** A tab's hint, in the app's words or from its quote; nothing when there are none (yet). */
+function Hint({ words, quote: q, className }: { words: QuotedWords | undefined; quote: OnPageQuote | null; className?: string }) {
+  const shown = words === undefined ? null : wordsFor(words, q)
+  if (shown === null || shown === undefined || shown === false || shown === '') return null
+  return <span className={cn('text-xs font-normal text-muted-foreground', className)}>{shown}</span>
+}
+
+/** What each panel tells the picker: how its form loads, and whether a press is under way (the tabs wait for it). */
+interface Report {
+  onLoad: (l: Load) => void
+  onBusy: (busy: boolean) => void
+}
+
 function NewPanel({
   p,
   inputs,
   tab,
+  label,
   processor,
   lastRef,
   onLoad,
+  onBusy,
 }: {
   p: NewOnPagePaymentProps
   inputs: QuoteInputs
   tab: OnPagePaymentTab
+  label: ReactNode
   processor: Processor
   lastRef: RefObject<string | undefined>
-  onLoad: (l: Load) => void
-}) {
+} & Report) {
   const latest = useLatest(p.start)
   const { method } = tab
-  const totalCents = totalFor(p, inputs, method, processor)
+  const { totalCents } = quoteFor(p, inputs, method, processor)
   const start = async (): Promise<OnPage> => {
     const started = await latest.current({ method, processor, totalCents, replaces: lastRef.current })
     lastRef.current = started.checkoutId
@@ -268,10 +329,10 @@ function NewPanel({
   if (method === 'paypal' && p.paypalClientId) {
     const order = async () => {
       const onPage = await start()
-      if (onPage.processor !== 'paypal' || onPage.clientId !== p.paypalClientId) throw new Error(WRONG_PROCESSOR)
+      if (onPage.processor !== 'paypal' || onPage.clientId !== p.paypalClientId) throw new ConvexError(WRONG_PROCESSOR)
       return onPage
     }
-    return <PaypalCaptureButton key="paypal-button" clientId={p.paypalClientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
+    return <PaypalCaptureButton key="paypal-button" clientId={p.paypalClientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} onBusy={onBusy} />
   }
   if (method === 'card' && !(processor === 'paypal' ? p.paypalClientId : p.stripePublishableKey)) return <NoCardHere processor={processor} />
   if (processor === 'paypal' && p.paypalClientId) {
@@ -281,13 +342,14 @@ function NewPanel({
         clientId={p.paypalClientId}
         start={start}
         completeReturn={p.completeReturn}
-        submitLabel={tab.submitLabel}
+        submitLabel={label}
         note={tab.note}
         navigate={p.navigate}
         disabled={p.disabled}
         payer={p.payer}
         style={p.paypalStyle}
         onLoad={onLoad}
+        onBusy={onBusy}
       />
     )
   }
@@ -301,12 +363,13 @@ function NewPanel({
       saveForLater={p.saveForLater}
       payer={p.payer}
       start={start}
-      submitLabel={tab.submitLabel}
+      submitLabel={label}
       note={tab.note}
       navigate={p.navigate}
       disabled={p.disabled}
       appearance={p.appearance}
       onLoad={onLoad}
+      onBusy={onBusy}
     />
   )
 }
@@ -316,21 +379,21 @@ function NoCardHere({ processor }: { processor: Processor }) {
   return <ErrorNote error={NO_CARD_HERE} />
 }
 
-function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPagePaymentTab; onLoad: (l: Load) => void }) {
+function RetryPanel({ p, tab, label, onLoad, onBusy }: { p: RetryOnPagePaymentProps; tab: OnPagePaymentTab; label: ReactNode } & Report) {
   const latest = useLatest(p.retry.start)
   if (tab.method === 'paypal' && p.paypalClientId) {
     const clientId = p.paypalClientId
     const order = async () => {
       const started = await latest.current({ method: 'paypal' })
-      if (!('embedded' in started) || started.embedded.clientId !== clientId) throw new Error(WRONG_PROCESSOR)
+      if (!('embedded' in started) || started.embedded.clientId !== clientId) throw new ConvexError(WRONG_PROCESSOR)
       return started.embedded
     }
-    return <PaypalCaptureButton key="paypal-button" clientId={clientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
+    return <PaypalCaptureButton key="paypal-button" clientId={clientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} onBusy={onBusy} />
   }
   if (!p.stripePublishableKey) return null
   const createPayment = async () => {
     const started = await latest.current({ method: tab.method })
-    if (!('clientSecret' in started)) throw new Error(WRONG_PROCESSOR)
+    if (!('clientSecret' in started)) throw new ConvexError(WRONG_PROCESSOR)
     return started.clientSecret
   }
   return (
@@ -340,13 +403,14 @@ function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPag
       amountCents={p.retry.amountCents}
       createPayment={createPayment}
       onPaid={p.retry.onPaid}
-      submitLabel={tab.submitLabel}
+      submitLabel={label}
       note={tab.note}
       disabled={p.disabled}
       payer={p.payer}
       appearance={p.appearance}
       returnUrl={p.retry.returnUrl}
       onLoad={onLoad}
+      onBusy={onBusy}
     />
   )
 }
@@ -385,11 +449,11 @@ function RedirectFallback({
       if (!p.startRedirect) return
       setError(null)
       try {
-        const started = await p.startRedirect({ method, processor, totalCents: totalFor(p, inputs, method, processor), replaces: lastRef.current })
+        const started = await p.startRedirect({ method, processor, totalCents: quoteFor(p, inputs, method, processor).totalCents, replaces: lastRef.current })
         lastRef.current = started.checkoutId
         navigateTo(p.leave, started.redirectUrl)
       } catch (err) {
-        setError(errorMessage(err, 'The payment couldn’t be started. Please try again.'))
+        setError(payerMessage(err, 'The payment couldn’t be started. Please try again.'))
       }
     })
   return <Fallback load={load} processor={processor} onFallback={() => void redirect()} disabled={busy || p.disabled} error={error} className={className} />

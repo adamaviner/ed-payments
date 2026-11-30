@@ -4,7 +4,7 @@ import { ConvexError } from 'convex/values'
 import { paypalActivityUrl, searchActivity, type PaypalActivity } from '../core/paypal.js'
 import { ProcessorError } from '../core/types.js'
 import type { Payments, RunActionCtx } from './index.js'
-import { errorText } from './util.js'
+import { serverErrorText } from './util.js'
 
 const DAY = 24 * 60 * 60 * 1000
 /** PayPal refuses a window longer than 31 days. */
@@ -34,6 +34,8 @@ export interface PaypalHistory {
   transactions: PaypalHistoryLine[]
   /** How many of the account's transactions were looked through. */
   scanned: number
+  /** A month had more than MAX_PAGES pages: transactions past them weren't looked through, so the list may be missing some. */
+  truncated: boolean
 }
 
 /** [start, end) cut into PayPal-sized windows, oldest first. */
@@ -42,26 +44,28 @@ export function searchWindows(start: number, end: number): { start: number; end:
   return Array.from({ length: count }, (_, i) => ({ start: start + i * WINDOW, end: Math.min(end, start + (i + 1) * WINDOW) }))
 }
 
-async function searchWindow(p: Payments, ctx: RunActionCtx, w: { start: number; end: number }): Promise<PaypalActivity[]> {
+type Searched = { activity: PaypalActivity[]; truncated: boolean }
+
+async function searchWindow(p: Payments, ctx: RunActionCtx, w: { start: number; end: number }): Promise<Searched> {
   const pages: PaypalActivity[][] = []
   for (let page = 1; page <= MAX_PAGES; page++) {
     const res = await p.withPaypal(ctx, (call) => searchActivity(call, { ...w, page }))
     pages.push(res.activity)
-    if (page >= res.totalPages) break
+    if (page >= res.totalPages) return { activity: pages.flat(), truncated: false }
   }
-  return pages.flat()
+  return { activity: pages.flat(), truncated: true }
 }
 
-async function searchAll(p: Payments, ctx: RunActionCtx, windows: { start: number; end: number }[]): Promise<PaypalActivity[]> {
-  const found: PaypalActivity[][] = []
+async function searchAll(p: Payments, ctx: RunActionCtx, windows: { start: number; end: number }[]): Promise<Searched> {
+  const found: Searched[] = []
   for (let i = 0; i < windows.length; i += AT_ONCE) found.push(...(await Promise.all(windows.slice(i, i + AT_ONCE).map((w) => searchWindow(p, ctx, w)))))
-  return found.flat()
+  return { activity: found.flatMap((x) => x.activity), truncated: found.some((x) => x.truncated) }
 }
 
 function refusal(err: unknown): never {
   if (err instanceof ProcessorError && err.processor === 'paypal' && err.status === 403)
     throw new ConvexError('PayPal refused the search: switch on “Transaction search” for the PayPal REST app (it can take a few hours to apply).')
-  throw new ConvexError(`PayPal’s search failed: ${errorText(err)}`)
+  throw new ConvexError(`PayPal’s search failed: ${serverErrorText(err)}`)
 }
 
 /** Every transaction in the range whose other party is `email` (payments in, refunds and payments out), newest first. */
@@ -72,11 +76,11 @@ export async function paypalHistory(p: Payments, ctx: RunActionCtx, a: PaypalHis
   const start = Math.max(a.start, now - KEPT)
   const end = Math.min(a.end, now)
   if (!(start < end)) throw new ConvexError('Pick a date range that ends after it starts, within the last three years.')
-  const all = await searchAll(p, ctx, searchWindows(start, end)).catch(refusal)
+  const { activity, truncated } = await searchAll(p, ctx, searchWindows(start, end)).catch(refusal)
   const apiBase = p.paypalKeys().apiBase
-  const transactions = all
+  const transactions = activity
     .filter((t) => t.email === email)
     .toSorted((x, y) => y.at - x.at)
     .map((t) => ({ ...t, url: paypalActivityUrl(apiBase, t.transactionId) }))
-  return { start, end, transactions, scanned: all.length }
+  return { start, end, transactions, scanned: activity.length, truncated }
 }

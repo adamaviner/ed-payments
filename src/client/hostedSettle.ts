@@ -1,12 +1,13 @@
 // Settling a hosted checkout from what the processor says (webhook, return page, sweep): a Stripe session, a PayPal order,
 // the schedule's saved method, capturing an approved order. Split from hosted.ts, which starts checkouts.
 import { RECURRING_USAGE_PATTERN, orderMethod, captureFee, getOrderOrNull, moneyCents, orderCapture, orderVault, orderVaultWaiting, paypal, type PaypalOrder } from '../core/paypal.js'
-import { paymentIntentId, savedMethodKind, savedMethodLabel, sessionState, stripe, stripeFee, type StripeSession } from '../core/stripe.js'
+import { intentState, paymentIntentId, savedMethodKind, savedMethodLabel, sessionState, stripe, stripeFee, type StripeSession } from '../core/stripe.js'
+import { stripeDecline } from '../core/declines.js'
 import { ProcessorError, type Method } from '../core/types.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
 import { closeAtProcessor } from './saved.js'
 import { reorder } from './hostedReuse.js'
-import { PAYPAL_DECLINED, errorText } from './util.js'
+import { PAYPAL_DECLINED, serverErrorText } from './util.js'
 
 const PAID_OR_PENDING: ReadonlySet<string> = new Set(['COMPLETED', 'PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED'])
 
@@ -27,6 +28,20 @@ export async function settleStripeSession(p: Payments, ctx: RunActionCtx, checko
   const state = sessionState(s)
   const pi = paymentIntentId(s)
   if (pi && (state === 'paid' || state === 'processing')) await saveForSchedule(p, ctx, checkoutId, { stripePaymentIntent: pi })
+  if (state === 'processing' && pi) {
+    // A session says complete and unpaid both while a bank payment is on its way and after it failed, and a webhook can
+    // arrive late: the PaymentIntent, read now, tells them apart.
+    const fresh = await stripe.retrievePaymentIntent(p.stripeKeys(), pi, { fetch: p.fetch })
+    const now = intentState(fresh)
+    if (now === 'paid') {
+      const settled = await stripe.retrieveSession(p.stripeKeys(), s.id, { fetch: p.fetch })
+      if (sessionState(settled) === 'paid') return await settleStripeSession(p, ctx, checkoutId, settled)
+    }
+    if (now === 'open' || now === 'canceled') {
+      const reason = fresh.last_payment_error?.message ?? 'The bank payment failed.'
+      return await ctx.runMutation(p.component.checkouts.settleFailed, { id: checkoutId, reason, processorCheckoutId: s.id, ...stripeDecline(fresh.last_payment_error), now: Date.now() })
+    }
+  }
   if (state === 'processing') return await closedAtProcessor(p, ctx, await ctx.runMutation(p.component.checkouts.markProcessing, { id: checkoutId, paymentRef: pi ?? undefined, now: Date.now() }))
   if (state !== 'paid') return null
   // Without an amount there is nothing safe to record; throwing makes the webhook answer 500 and Stripe retry.
@@ -47,7 +62,7 @@ export async function settleStripeSession(p: Payments, ctx: RunActionCtx, checko
       const kept = stripeFee(full)
       if (kept !== null) await ctx.runMutation(p.component.checkouts.recordFee, { id: checkoutId, processorFeeCents: kept })
     } catch (err) {
-      console.warn(`payments: couldn’t read Stripe’s fee for ${pi}: ${errorText(err)}`)
+      console.warn(`payments: couldn’t read Stripe’s fee for ${pi}: ${serverErrorText(err)}`)
     }
   }
   return res
@@ -69,7 +84,7 @@ async function paidWith(p: Payments, ctx: RunActionCtx, checkoutId: string, orde
   const read = await p
     .withPaypal(ctx, (call) => getOrderOrNull(call, orderId))
     .catch((err: unknown) => {
-      console.warn(`payments: couldn’t read PayPal order ${orderId} for how it was paid: ${errorText(err)}`)
+      console.warn(`payments: couldn’t read PayPal order ${orderId} for how it was paid: ${serverErrorText(err)}`)
       return null
     })
   return (read && orderMethod(read)) ?? undefined
@@ -184,7 +199,7 @@ export async function saveForSchedule(p: Payments, ctx: RunActionCtx, checkoutId
       await ctx.runMutation(p.component.schedules.attachMethod, { id: s.id, paypal: paypalSavedArgs(saved), now: Date.now() })
     }
   } catch (err) {
-    console.warn(`payments: schedule ${s.id} starts without a saved method: ${errorText(err)}`)
+    console.warn(`payments: schedule ${s.id} starts without a saved method: ${serverErrorText(err)}`)
   }
 }
 
@@ -256,10 +271,10 @@ export async function capturePaypal(p: Payments, ctx: RunActionCtx, checkoutId: 
  * capture): no money moved, so the claim goes, and the payer's next press pays a new order under the
  * same checkout (no start counted).
  */
-export async function orderSpent(p: Payments, ctx: RunActionCtx, c: Checkout): Promise<'reordered' | 'declined'> {
+async function orderSpent(p: Payments, ctx: RunActionCtx, c: Checkout): Promise<'reordered' | 'declined'> {
   await ctx.runMutation(p.component.checkouts.releaseCapture, { id: c.id })
   const fresh = await reorder(p, ctx, c).catch((err: unknown) => {
-    console.error(`payments: a new PayPal order for checkout ${c.id} failed: ${errorText(err)}`)
+    console.error(`payments: a new PayPal order for checkout ${c.id} failed: ${serverErrorText(err)}`)
     return null
   })
   await ctx.runMutation(p.component.checkouts.noteError, { id: c.id, error: PAYPAL_DECLINED })

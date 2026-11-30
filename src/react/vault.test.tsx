@@ -133,7 +133,7 @@ test('card fields: with the payer’s name known, PayPal’s name field is left 
 })
 
 test('card fields: the app refusing a card is said in its words, PayPal refusing one in plain words, and it can be tried again', async () => {
-  const onSaved = vi.fn(() => Promise.reject(new Error('That card couldn’t be verified. Please check the details, or use another card.')))
+  const onSaved = vi.fn(() => Promise.reject(new ConvexError('That card couldn’t be verified. Please check the details, or use another card.')))
   render(<PaypalCardFields clientId="client-1" createSetupToken={() => Promise.resolve('S1')} onSaved={onSaved} submitLabel="Place bid" />)
   await finishScript(paypalVaultSdkUrl('client-1'))
   const button = await screen.findByRole('button', { name: 'Place bid' })
@@ -149,7 +149,7 @@ test('card fields: the app refusing a card is said in its words, PayPal refusing
   })
   expect(screen.getByRole('alert').textContent).toMatch(/^PayPal couldn’t check that card/)
   submitImpl = (o) => o.createVaultSetupToken().then(() => undefined)
-  const refuse = vi.fn(() => Promise.reject(new Error('Too many attempts. Try again in a minute.')))
+  const refuse = vi.fn(() => Promise.reject(new ConvexError('Too many attempts. Try again in a minute.')))
   cleanup()
   render(<PaypalCardFields clientId="client-1" createSetupToken={refuse} onSaved={onSaved} submitLabel="Place bid" />)
   const again = await screen.findByRole('button', { name: 'Place bid' })
@@ -175,11 +175,30 @@ test('PayPal button: only the PayPal funding source; approving saves with the se
   await waitFor(() => expect(buttons).toHaveLength(1))
   expect(buttons[0].fundingSource).toBe('paypal')
   expect(await buttons[0].createVaultSetupToken()).toBe('SETUP2')
-  await act(() => buttons[0].onApprove({ vaultSetupToken: 'SETUP2' }))
-  expect(onSaved).toHaveBeenCalledWith('SETUP2')
-  onSaved.mockRejectedValueOnce(new Error('Too many tries just now.'))
+  onSaved.mockRejectedValueOnce(new ConvexError('Too many tries just now.'))
   await act(() => buttons[0].onApprove({ vaultSetupToken: 'SETUP2' }))
   expect(screen.getByRole('alert').textContent).toBe('Too many tries just now.')
+  await act(() => buttons[0].onApprove({ vaultSetupToken: 'SETUP2' }))
+  expect(onSaved).toHaveBeenLastCalledWith('SETUP2')
+})
+
+test('PayPal button: onSaved runs once at a time, and once saved a press or a second approval starts nothing', async () => {
+  let finish = () => {}
+  const onSaved = vi.fn<(id: string) => Promise<void>>(() => new Promise<void>((resolve) => (finish = resolve)))
+  const createSetupToken = vi.fn(() => Promise.resolve('SETUP3'))
+  render(<PaypalSaveButton clientId="client-1" createSetupToken={createSetupToken} onSaved={onSaved} />)
+  await finishScript(paypalVaultSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => {
+    void buttons[0].onApprove({ vaultSetupToken: 'SETUP3' })
+    void buttons[0].onApprove({ vaultSetupToken: 'SETUP3' })
+  })
+  await act(async () => finish())
+  expect(onSaved).toHaveBeenCalledTimes(1)
+  await act(() => buttons[0].onApprove({ vaultSetupToken: 'SETUP3' }))
+  await expect(buttons[0].createVaultSetupToken()).rejects.toThrow()
+  expect(onSaved).toHaveBeenCalledTimes(1)
+  expect(createSetupToken).not.toHaveBeenCalled()
 })
 
 /** A ConvexError as the browser gets it: the sentence in data, the wire's wrapping in message. */

@@ -111,6 +111,11 @@ describe('fake Stripe answers in Stripe’s shapes', () => {
     }
     expect(drift(await json(await charge(stripe.saveMethod(customer.id, 'auth'))), fixture(stripeObjectFixtures.errorAuthenticationRequired))).toEqual([])
     expect(drift(await json(await charge('pm_nope')), fixture(stripeObjectFixtures.errorResourceMissing))).toEqual([])
+    const anothers = await charge(stripe.strayMethod('ok', 'cus_someone_else'))
+    expect(anothers.status).toBe(400)
+    expect(drift(await json(anothers), fixture(stripeObjectFixtures.errorMethodOtherCustomer))).toEqual([])
+    const { error } = (await json(await charge(stripe.strayMethod('ok', 'cus_someone_else')))) as { error: Record<string, unknown> }
+    expect(Object.keys(error).sort()).toEqual(['message', 'param', 'type'])
     const expanded = await json(await stripe.fetch(`${S}/v1/payment_intents/${paid.id}?expand[0]=payment_method&expand[1]=latest_charge.balance_transaction`))
     expect(drift(expanded, fixture(stripeObjectFixtures.paymentIntentExpanded))).toEqual([])
     expect(drift(await json(await stripe.fetch(`${S}/v1/payment_intents/${on.id}/cancel`, post({}))), fixture(stripeObjectFixtures.paymentIntentCanceled))).toEqual([])
@@ -218,7 +223,10 @@ describe('fake PayPal answers in PayPal’s shapes', () => {
   test('tokens, webhook verification, webhooks', async () => {
     const pp = fakePaypal()
     expect(drift(await json(await pp.fetch(`${B}/v1/oauth2/token`, { method: 'POST', body: 'grant_type=client_credentials' })), fixture(paypalObjectFixtures.oauthToken))).toEqual([])
-    expect(drift(await json(await send(pp, '/v1/notifications/verify-webhook-signature', { transmission_sig: 'x' })), fixture(paypalObjectFixtures.verifyFailure))).toEqual([])
+    expect(drift(await json(await send(pp, '/v1/notifications/verify-webhook-signature', { transmission_sig: 'x', webhook_id: 'WHFAKE' })), fixture(paypalObjectFixtures.verifyFailure))).toEqual([])
+    const malformed = await send(pp, '/v1/notifications/verify-webhook-signature', { transmission_sig: 'x', webhook_id: 'WH-FAKE' })
+    expect(malformed.status).toBe(400)
+    expect(drift(await json(malformed), fixture(paypalObjectFixtures.errorVerifyWebhookId))).toEqual([])
     const hook = fixture(paypalObjectFixtures.webhooksList).webhooks[0]
     const made = (await json(await send(pp, '/v1/notifications/webhooks', { url: 'https://x.example.org/paypal/webhook', event_types: [{ name: 'PAYMENT.CAPTURE.COMPLETED' }] }))) as { id: string }
     expect(drift(made, hook)).toEqual([])
