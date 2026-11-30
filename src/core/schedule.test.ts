@@ -20,17 +20,17 @@ describe('the calendar', () => {
 
   test('retries 3, 5 and 7 days after the first refusal, then none; none at all for a hard decline', () => {
     const first = at('2030-03-01T15:00:00Z')
-    const r = (failures: number, kind: 'soft' | 'hard' | 'insufficient_funds' = 'soft') => retryTime({ firstFailedAt: first, failures, kind, retryDays: [3, 5, 7], hourUTC: 15 })
+    const r = (failures: number, kind: 'soft' | 'hard' | 'insufficient_funds' = 'soft') => retryTime({ firstFailedAt: first, failures, kind, retryDays: [3, 5, 7] })
     expect([1, 2, 3, 4].map((n) => r(n))).toEqual([first + 3 * DAY, first + 5 * DAY, first + 7 * DAY, null])
     expect(r(1, 'hard')).toBeNull()
   })
 
-  test('insufficient funds moves a retry to the 1st or 15th when one comes within four days', () => {
-    const r = (iso: string) => retryTime({ firstFailedAt: at(iso), failures: 1, kind: 'insufficient_funds', retryDays: [3, 5, 7], hourUTC: 15 })
-    expect(r('2030-03-10T15:00:00Z')).toBe(at('2030-03-15T15:00:00Z'))
-    expect(r('2030-03-27T15:00:00Z')).toBe(at('2030-04-01T15:00:00Z'))
-    // No payday close enough: the regular day.
-    expect(r('2030-03-02T15:00:00Z')).toBe(at('2030-03-05T15:00:00Z'))
+  test('insufficient funds is retried on the same days as any refusal, each retry later than the one before', () => {
+    for (const iso of ['2030-03-08T15:00:00Z', '2030-03-27T15:00:00Z', '2030-03-02T15:00:00Z']) {
+      const first = at(iso)
+      const times = [1, 2, 3].map((failures) => retryTime({ firstFailedAt: first, failures, kind: 'insufficient_funds', retryDays: [3, 5, 7] }))
+      expect(times).toEqual([first + 3 * DAY, first + 5 * DAY, first + 7 * DAY])
+    }
   })
 })
 

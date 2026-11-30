@@ -1,7 +1,6 @@
 // Schedules against the fake processors: starting from a saved method or with a first payment that
 // saves it (Stripe card and bank, PayPal card and account), the hourly run charging each period once,
-// refusals retried then lapsing, hard declines lapsing at once, insufficient funds waiting for a
-// payday, changes (amount, method, day, pause, resume, cancel), and a method removed at the processor.
+// refusals retried then lapsing, hard declines lapsing at once, changes (amount, method, day, pause, resume, cancel), and a method removed at the processor.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { defined } from '../testing/app.js'
 import { fakePaypal, type FakePaypal } from '../testing/fakePaypal.js'
@@ -131,13 +130,37 @@ describe('a schedule on a saved method', () => {
     expect(await calls('scheduleFailed')).toMatchObject([{ attempt: 1, final: true, declineKind: 'hard', declineCode: 'lost_card', nextRetryAt: null }])
   })
 
-  test('insufficient funds waits for the 1st or 15th when one comes soon after the regular retry', async () => {
-    const { calls, saved, start } = setup()
-    vi.setSystemTime(new Date('2030-03-10T12:00:00Z'))
+  test('insufficient funds is retried 3, 5 and 7 days after the first refusal, like any other', async () => {
+    const { calls, saved, start, runAt, charges } = setup()
+    vi.setSystemTime(new Date('2030-03-01T12:00:00Z'))
+    const failedAt = at('2030-03-08T15:00:00Z')
     const poor = await saved('d1', 'insufficient')
-    await start(poor)
-    // Refused on the 10th: three days on is the 13th, so the retry waits for the 15th at the charge hour.
-    expect(await calls('scheduleFailed')).toMatchObject([{ declineKind: 'insufficient_funds', declineCode: 'insufficient_funds', nextRetryAt: at('2030-03-15T15:00:00Z') }])
+    await start(poor, { firstChargeAt: failedAt })
+    await runAt(failedAt)
+    for (const d of [3, 5, 7]) await runAt(failedAt + d * DAY + 60_000)
+    await runAt(failedAt + 7 * DAY + 2 * 60 * 60_000)
+    expect(charges()).toHaveLength(4)
+    expect((await calls('scheduleFailed')).map((c) => [c.declineKind, c.attempt, c.nextRetryAt])).toEqual([
+      ['insufficient_funds', 1, failedAt + 3 * DAY],
+      ['insufficient_funds', 2, failedAt + 5 * DAY],
+      ['insufficient_funds', 3, failedAt + 7 * DAY],
+      ['insufficient_funds', 4, null],
+    ])
+  })
+
+  test('a retry whose day has passed (the worker didn’t run) is made at least an hour later, not at once', async () => {
+    const { calls, schedule, saved, runAt, start, charges } = setup()
+    const pm = await saved()
+    const { scheduleId } = await start(pm)
+    stripe.setBehaviour(pm, 'decline')
+    await runAt('2030-02-01T15:05:00Z')
+    const failedAt = at('2030-02-01T15:05:00Z')
+    const late = failedAt + 6 * DAY
+    await runAt(late)
+    expect(await schedule(scheduleId)).toMatchObject({ status: 'past_due', failures: 2, nextChargeAt: late + 60 * 60_000 })
+    expect((await calls('scheduleFailed'))[1]).toMatchObject({ attempt: 2, nextRetryAt: late + 60 * 60_000 })
+    await runAt(late + 30 * 60_000)
+    expect(charges()).toHaveLength(3)
   })
 
   test('a new method on a schedule being retried charges the refused period at once', async () => {

@@ -505,7 +505,8 @@ await payments.schedulesFor(ctx, owner) // also schedulesForRef(ref), getSchedul
   - Hard declines lapse it at once: lost, stolen or expired cards, closed bank accounts, revoked
     authorizations, `advice_code: do_not_try_again`, a method that is gone (`METHOD_REMOVED`), and a
     method PayPal never finished saving (`METHOD_NOT_SAVED`, below).
-  - An insufficient-funds retry moves to the 1st or 15th when one falls within four days after it.
+  - Every other refusal, insufficient funds included, uses the same retry days. A retry whose day has
+    already passed (the worker didn't run, an answer came late) is made an hour later, never at once.
   - `scheduleFailed` gives `attempt`, `final`, `declineCode`, `declineKind` and `nextRetryAt`.
     The app sends its failed-charge email on `attempt === 1`.
   - Two codes mean nothing was charged (`checkoutId: null`), and are exported from

@@ -4,7 +4,7 @@ import type { Doc, Id } from './_generated/dataModel.js'
 import { type MutationCtx } from './_generated/server.js'
 import { type DeclineKind } from '../core/declines.js'
 import { chargeTimeOf, retryTime, shiftPeriod } from '../core/schedule.js'
-import { DAY, tellHost, changed } from './scheduleHelpers.js'
+import { DAY, HOUR, tellHost, changed } from './scheduleHelpers.js'
 
 /** A checkout was made for a schedule (checkouts.create): it is the period's latest try. */
 export async function noteScheduleCheckout(ctx: MutationCtx, scheduleId: Id<'schedules'>, checkoutId: Id<'checkouts'>, period: string, offSession: boolean, now: number) {
@@ -41,7 +41,9 @@ export async function failPeriod(ctx: MutationCtx, s: Doc<'schedules'>, f: { per
   }
   const failures = (s.period === f.period ? s.failures : 0) + 1
   const firstFailedAt = failures === 1 ? f.now : (s.firstFailedAt ?? f.now)
-  const retry = retryTime({ firstFailedAt, failures, kind: f.kind, retryDays: s.retryDays, hourUTC: s.hourUTC })
+  const due = retryTime({ firstFailedAt, failures, kind: f.kind, retryDays: s.retryDays })
+  // A retry whose day has already passed (the worker didn't run, an answer came late) waits an hour, so tries never come back to back.
+  const retry = due === null ? null : Math.max(due, f.now + HOUR)
   await ctx.db.patch(s._id, {
     period: f.period,
     failures,
