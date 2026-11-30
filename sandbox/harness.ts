@@ -4,13 +4,14 @@
 import { vi } from 'vitest'
 import { defined, testKeys } from '../src/testing/app.js'
 
-export const { api, internal, createTest } = defined
+export const { api } = defined
+const { internal, createTest } = defined
 const env = import.meta.env as Record<string, string | undefined>
 export const stripeKey = env.SANDBOX_STRIPE_SECRET_KEY ?? ''
 export const paypalOn = !!env.SANDBOX_PAYPAL_CLIENT_ID && !!env.SANDBOX_PAYPAL_CLIENT_SECRET
 export const run = Date.now().toString(36)
 /** PayPal sandbox test cards it accepted on 2026-11-21 (Visa, Mastercard); one used many times in a day starts answering PAYER_CANNOT_PAY. */
-export const CARDS = ['4111111111111111', '5555555555554444']
+const CARDS = ['4111111111111111', '5555555555554444']
 
 /**
  * convex-test makes the same ids every run, and the processors replay an idempotency key's first

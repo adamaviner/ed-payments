@@ -215,7 +215,7 @@ export async function captureOutcome(capture: Capture, orderId: string): Promise
 }
 
 /** Said under PayPal's button while the payment it approved is being captured; a press then starts nothing. */
-export const PAYPAL_PAYING_NOTE = 'Paying…'
+const PAYPAL_PAYING_NOTE = 'Paying…'
 
 /** An order to pay and the return page it ends on. */
 export type PaypalOrder = { orderId: string; returnUrl: string }

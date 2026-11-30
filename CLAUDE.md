@@ -7,7 +7,8 @@ methods charged off-session, on-session retries, webhooks, refunds, disputes, th
 apps that use it. The plans it was built from are ed-schedule's `payments_library_plan.md` (v0.1) and
 the v0.2 plan ("own all payment paths, bids included").
 
-- `npm run check` before committing (build first; the example app typechecks through `dist`).
+- `npm run check` before committing (build first; the example app typechecks through `dist`). It runs `npm run knip`
+  (unused files, exports and dependencies; `knip.jsonc` names the Convex function modules as entries).
 - `npm run test:sandbox` with test keys (`ED_PAYMENTS_SANDBOX_ENV=<env file>`) after changing wire code.
 - After changing component functions or schema: `npm run build:codegen` and commit `src/component/_generated`.
 - Formatting is Prettier's (no semicolons, single quotes, 200 columns). Imports inside `src` use `.js` extensions.

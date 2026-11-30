@@ -20,7 +20,8 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm run knip && npm test",
+    "knip": "knip",
     "release": "sh scripts/release.sh",
     "test:sandbox": "vitest run --config vitest.sandbox.config.ts"
   },
@@ -80,6 +81,7 @@
     "convex": "^1.50.0",
     "convex-test": "^0.0.71",
     "happy-dom": "^21.0.4",
+    "knip": "^6.49.0",
     "oxlint": "^1.81.0",
     "oxlint-tsgolint": "^7.0.2007",
     "prettier": "3.9.10",
