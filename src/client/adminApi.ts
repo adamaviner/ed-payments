@@ -11,6 +11,7 @@ import { findIntent, settleIntent } from './saved.js'
 const ref = v.object({ type: v.string(), id: v.string() })
 /** Passed to the app's authorize query as it came (ed-schedule: a session token). Apps on Convex auth leave it out. */
 const auth = v.optional(v.any())
+const listStatus = v.union(v.literal('created'), v.literal('pending'), v.literal('processing'), v.literal('paid'), v.literal('failed'), v.literal('abandoned'), v.literal('refund_needed'))
 
 export interface AdminApiOptions {
   /** Sending a refund doesn't need a separate approval (an app with one admin role). Default false. */
@@ -63,6 +64,10 @@ const summary = (x: Checkout) => ({
   amountCents: x.amountCents,
   paidCents: x.paidCents,
   refundedCents: x.refundedCents,
+  /** failed: the processor's code for the refusal and why, in its words. */
+  declineCode: x.declineCode,
+  lastError: x.lastError,
+  settledAt: x.settledAt,
   /** What the app passed as context, for the page's refundQuestion (e.g. which item to put back on sale). */
   context: x.context,
   createdAt: x.createdAt,
@@ -101,6 +106,16 @@ function refundsAdmin<C extends GenericValidator>(p: Payments<C>, o: AdminApiOpt
             return { ...r, checkout: checkout ? summary(checkout) : null }
           }),
         )
+      },
+    }),
+
+    /** Payments in one status (paid, failed, processing, abandoned...), newest first, a page at a time: the admin page's tabs. */
+    byStatus: queryGeneric({
+      args: { auth, status: listStatus, paginationOpts: paginationOptsValidator },
+      handler: async (ctx, a) => {
+        await requester(p, ctx, a.auth)
+        const page = await ctx.runQuery(c.checkouts.byStatus, { status: a.status, paginationOpts: a.paginationOpts })
+        return { ...page, page: page.page.map(summary) }
       },
     }),
 

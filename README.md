@@ -79,8 +79,23 @@ payments.registerRoutes(http) // /stripe/webhook, /paypal/webhook; refuses a liv
 // convex/crons.ts
 payments.registerCrons(crons) // sweep every 10 minutes; reconcile, issues digest, cleanup nightly; schedules hourly (with the schedule callbacks)
 // convex/paymentsAdmin.ts (Convex registers only top-level exports, so they are named)
-export const { access, openRefunds, refundable, issues, openCount, checkout, requestRefund, approveRefund, sendRefund, markRefundedManually, dismissRefund, resolveIssue, retryCharge, giveUpCharge } =
-  payments.adminApi({ skipApproval: true })
+export const {
+  access,
+  openRefunds,
+  refundable,
+  byStatus,
+  issues,
+  openCount,
+  checkout,
+  requestRefund,
+  approveRefund,
+  sendRefund,
+  markRefundedManually,
+  dismissRefund,
+  resolveIssue,
+  retryCharge,
+  giveUpCharge,
+} = payments.adminApi({ skipApproval: true })
 // optional: export paypalHistory too, for an admin page searching PayPal by email (see API)
 ```
 
@@ -406,9 +421,11 @@ const result = useCheckoutReturn(api.payments.completeReturn, back ?? { processo
 if (result.state === 'checking') return <p>Confirming your payment…</p>
 ```
 
-**The admin page: `<PaymentsAdminPage>`.** Three parts: refunds to do (approve, send, mark refunded
-elsewhere, don't refund), paid payments to refund in full or in part, and open issues (mark resolved;
-for a charge with an unknown outcome, try again or give up). Amounts are typed in dollars and checked
+**The admin page: `<PaymentsAdminPage>`.** Tabs: To do (refunds to do: approve, send, mark refunded
+elsewhere, don't refund; and open issues: mark resolved, or for a charge with an unknown outcome try again or give up;
+its count is `openCount`), Paid (every paid payment, to refund in full or in part), Failed (with the processor's reason),
+On the way (bank payments) and Abandoned, each from `byStatus`. The page keeps its own tab; pass `tab` and
+`onTabChange` to keep it in the app's URL. Amounts are typed in dollars and checked
 against what is left (paid, less refunded, less open refunds, failed ones included until sent again or
 dismissed) before the server checks again; a refund recorded but not sent clears its form and waits in
 refunds to do;

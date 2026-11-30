@@ -2,6 +2,18 @@
 
 What changed in each release, and what an app that uses the library has to do about it. Newest first.
 
+## v0.13.0
+
+Breaking for hosts that show `PaymentsAdminPage`: export the new admin function `byStatus` beside the others
+(`export const { ..., byStatus } = payments.adminApi(...)`), or `api.paymentsAdmin` no longer typechecks as the page's `api`.
+
+- **`PaymentsAdminPage` has tabs:** To do (refunds to do and open issues, with `openCount` as its badge), Paid, Failed,
+  On the way and Abandoned. Paid lists every paid payment, refunded ones included ("refunded in full"), each refundable
+  as before; the page no longer calls `refundable` (still exported, e.g. for one thing's payments with `ref`).
+  Optional `tab` / `onTabChange` props (type `PaymentsTab`) let the app keep the tab in its URL.
+- **`adminApi().byStatus({ auth, status, paginationOpts })`:** the app's checkouts in one status, newest first, for
+  anyone `authorize.request` lets see payments. `CheckoutSummary` gains `declineCode`, `lastError` and `settledAt`.
+
 ## v0.12.1
 
 Not breaking; new options for the React forms only.

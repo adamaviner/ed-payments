@@ -8,7 +8,7 @@ import { type ReactNode, useId, useState } from 'react'
 import { centsToDecimal, dollars } from '../core/money.js'
 import { parseRefundAmount, refundableCents } from './refundAmount.js'
 import type { CheckoutSummary, OpenRefund, PaymentIssue, PaymentRef, PaymentsAdminApi, PaymentsAuth } from './types.js'
-import { Button, ConfirmButton, ErrorNote, Field, Hint, Input, Note, Rows, Section } from './ui.js'
+import { Button, cn, ConfirmButton, ErrorNote, Field, Hint, Input, Note, Rows, Section } from './ui.js'
 import { useSaver } from './useSaver.js'
 
 export interface PaymentsAdminPageProps {
@@ -31,7 +31,14 @@ export interface PaymentsAdminPageProps {
    * resolve true once done and the action is tried once more, false to leave it.
    */
   onStepUp?: (action: 'approve' | 'send') => Promise<boolean>
+  /** The tab shown, for an app that keeps it in its URL; the page keeps its own when left out. Default 'todo'. */
+  tab?: PaymentsTab
+  /** Called when the admin picks a tab. */
+  onTabChange?: (tab: PaymentsTab) => void
 }
+
+/** The page's tabs: refunds and issues to act on, then payments by how they ended. */
+export type PaymentsTab = 'todo' | 'paid' | 'failed' | 'processing' | 'abandoned'
 
 /** A question the app asks before a refund, e.g. whether to put the item back on sale. */
 export interface RefundQuestion {
@@ -70,7 +77,23 @@ export function PaymentsAdminPage(props: PaymentsAdminPageProps) {
   return <Page {...props} args={args} admin={access.level === 'admin'} skipApproval={access.skipApproval} />
 }
 
-function Page({ api, args, admin, skipApproval, refLink, refundQuestion, onStepUp, pageSize = 20 }: PaymentsAdminPageProps & { args: { auth?: PaymentsAuth }; admin: boolean; skipApproval: boolean }) {
+function Page({
+  api,
+  args,
+  admin,
+  skipApproval,
+  refLink,
+  refundQuestion,
+  onStepUp,
+  pageSize = 20,
+  ...p
+}: PaymentsAdminPageProps & { args: { auth?: PaymentsAuth }; admin: boolean; skipApproval: boolean }) {
+  const [ownTab, setOwnTab] = useState<PaymentsTab>('todo')
+  const tab = p.tab ?? ownTab
+  const choose = (t: PaymentsTab) => {
+    setOwnTab(t)
+    p.onTabChange?.(t)
+  }
   const stepped = async <R,>(action: 'approve' | 'send', fn: () => Promise<R>): Promise<R> => {
     try {
       return await fn()
@@ -81,11 +104,55 @@ function Page({ api, args, admin, skipApproval, refLink, refundQuestion, onStepU
   }
   const shared: Shared = { api, args, skipApproval, admin, refLink, refundQuestion, stepped }
   const refunds = useQuery(api.openRefunds, args)
+  const todo = useQuery(api.openCount, args)
+  const panelId = useId()
   return (
-    <div className="flex flex-col gap-8">
-      <OpenRefunds shared={shared} refunds={refunds} />
-      <Refundable shared={shared} refunds={refunds} pageSize={pageSize} />
-      <Issues shared={shared} pageSize={pageSize} />
+    <div className="flex flex-col gap-6">
+      <Tabs tab={tab} todo={todo} panelId={panelId} onChoose={choose} />
+      <div id={panelId} role="tabpanel" className="flex flex-col gap-8">
+        {tab === 'todo' ? (
+          <>
+            <OpenRefunds shared={shared} refunds={refunds} />
+            <Issues shared={shared} pageSize={pageSize} />
+          </>
+        ) : tab === 'paid' ? (
+          <Paid shared={shared} refunds={refunds} pageSize={pageSize} />
+        ) : (
+          <Ended key={tab} shared={shared} status={tab} pageSize={pageSize} />
+        )}
+      </div>
+    </div>
+  )
+}
+
+const TABS: { id: PaymentsTab; label: string }[] = [
+  { id: 'todo', label: 'To do' },
+  { id: 'paid', label: 'Paid' },
+  { id: 'failed', label: 'Failed' },
+  { id: 'processing', label: 'On the way' },
+  { id: 'abandoned', label: 'Abandoned' },
+]
+
+function Tabs({ tab, todo, panelId, onChoose }: { tab: PaymentsTab; todo: number | undefined; panelId: string; onChoose: (tab: PaymentsTab) => void }) {
+  return (
+    <div role="tablist" aria-label="Payments" className="flex flex-wrap gap-1 border-b">
+      {TABS.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          role="tab"
+          aria-selected={t.id === tab}
+          aria-controls={panelId}
+          onClick={() => onChoose(t.id)}
+          className={cn(
+            '-mb-px flex items-center gap-1.5 border-b-2 px-3 py-1.5 text-sm transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+            t.id === tab ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
+          )}
+        >
+          {t.label}
+          {t.id === 'todo' && todo !== undefined && todo > 0 && <span className="rounded-full bg-primary px-1.5 text-xs font-medium text-primary-foreground tabular-nums">{todo}</span>}
+        </button>
+      ))}
     </div>
   )
 }
@@ -126,8 +193,8 @@ const notesText = (hostData: Record<string, string> | null) =>
 
 const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-function Muted({ children }: { children: ReactNode }) {
-  return <span className="block text-xs text-muted-foreground">{children}</span>
+function Muted({ children, className }: { children: ReactNode; className?: string }) {
+  return <span className={cn('block text-xs text-muted-foreground', className)}>{children}</span>
 }
 
 /** Who paid, for what, and how. */
@@ -274,16 +341,16 @@ function RefundRow({ shared, refund }: { shared: Shared; refund: OpenRefund }) {
   )
 }
 
-// ── Refund a payment ──────────────────────────────────────────────────────────────────────────────
+// ── Paid ──────────────────────────────────────────────────────────────────────────────────────────
 
-function Refundable({ shared, refunds, pageSize }: { shared: Shared; refunds: OpenRefund[] | undefined; pageSize: number }) {
-  const { results, status, loadMore } = usePaginatedQuery(shared.api.refundable, shared.args, { initialNumItems: pageSize })
+function Paid({ shared, refunds, pageSize }: { shared: Shared; refunds: OpenRefund[] | undefined; pageSize: number }) {
+  const { results, status, loadMore } = usePaginatedQuery(shared.api.byStatus, { ...shared.args, status: 'paid' }, { initialNumItems: pageSize })
   return (
-    <Section title="Refund a payment" hint="Paid payments with something left to refund, newest first. Leave the amount blank to refund everything left.">
+    <Section title="Paid" hint="Payments that went through, newest first, each refundable in full or in part. Leave the amount blank to refund everything left.">
       {status === 'LoadingFirstPage' ? (
         <Hint>Loading…</Hint>
       ) : results.length === 0 ? (
-        <Hint>No paid payments to refund.</Hint>
+        <Hint>No paid payments yet.</Hint>
       ) : (
         <Rows>
           {results.map((c) => (
@@ -302,11 +369,12 @@ function Refundable({ shared, refunds, pageSize }: { shared: Shared; refunds: Op
 
 /** What was paid, refunded and is left to refund. */
 function PaidColumn({ checkout, refunds, left, allHeld }: { checkout: CheckoutSummary; refunds: OpenRefund[] | undefined; left: number; allHeld: boolean }) {
+  const refundedInFull = checkout.refundedCents > 0 && checkout.refundedCents >= (checkout.paidCents ?? 0)
   return (
     <div className="w-36">
       <span className="block">{dollars(checkout.paidCents ?? 0)} paid</span>
-      {checkout.refundedCents > 0 && <Muted>{dollars(checkout.refundedCents)} refunded</Muted>}
-      {refunds && <Muted>{allHeld ? 'the rest is in Refunds to do' : `${dollars(left)} left`}</Muted>}
+      {refundedInFull ? <Muted>refunded in full</Muted> : checkout.refundedCents > 0 && <Muted>{dollars(checkout.refundedCents)} refunded</Muted>}
+      {refunds && !refundedInFull && <Muted>{allHeld ? 'the rest is in Refunds to do' : `${dollars(left)} left`}</Muted>}
     </div>
   )
 }
@@ -438,6 +506,51 @@ function CheckoutRow({ shared, checkout, refunds }: { shared: Shared; checkout: 
       {asked && <Note>{asked}</Note>}
       <ErrorNote error={error} />
     </li>
+  )
+}
+
+// ── Failed, on the way, abandoned ─────────────────────────────────────────────────────────────────
+
+const ENDED: Record<Exclude<PaymentsTab, 'todo' | 'paid'>, { title: string; hint: string; none: string }> = {
+  failed: { title: 'Failed', hint: 'Payments the processor refused or that couldn’t be made, newest first, with the reason given.', none: 'No failed payments.' },
+  processing: { title: 'On the way', hint: 'Bank payments started and not yet arrived, newest first. They become paid or failed by themselves.', none: 'No payments on the way.' },
+  abandoned: { title: 'Abandoned', hint: 'Checkouts the payer left, that expired, or that a later try replaced, newest first. No money moved.', none: 'No abandoned checkouts.' },
+}
+
+function Ended({ shared, status, pageSize }: { shared: Shared; status: keyof typeof ENDED; pageSize: number }) {
+  const { results, status: loading, loadMore } = usePaginatedQuery(shared.api.byStatus, { ...shared.args, status }, { initialNumItems: pageSize })
+  const words = ENDED[status]
+  return (
+    <Section title={words.title} hint={words.hint}>
+      {loading === 'LoadingFirstPage' ? (
+        <Hint>Loading…</Hint>
+      ) : results.length === 0 ? (
+        <Hint>{words.none}</Hint>
+      ) : (
+        <Rows>
+          {results.map((c) => (
+            <li key={c.id} className="flex flex-wrap items-start gap-3 px-3 py-2 text-sm">
+              <Payment checkout={c} refLink={shared.refLink} />
+              <div className="w-36">
+                <span className="block">{dollars(c.amountCents)}</span>
+                {c.settledAt !== null && <Muted>{when(c.settledAt)}</Muted>}
+              </div>
+              {status === 'failed' && (
+                <div className="min-w-48 flex-1">
+                  <span className="block">{c.lastError ?? 'No reason given.'}</span>
+                  {c.declineCode && <Muted className="font-mono">{c.declineCode}</Muted>}
+                </div>
+              )}
+            </li>
+          ))}
+        </Rows>
+      )}
+      {loading === 'CanLoadMore' && (
+        <Button className="self-start" onClick={() => loadMore(pageSize)}>
+          Show more
+        </Button>
+      )}
+    </Section>
   )
 }
 

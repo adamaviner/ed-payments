@@ -38,6 +38,7 @@ describe('adminApi', () => {
   const cases: [string, (t: ReturnType<typeof createTest>, auth: string | undefined) => Promise<unknown>][] = [
     ['openRefunds', (t, auth) => t.query(api.payments.openRefunds, { auth })],
     ['refundable', (t, auth) => t.query(api.payments.refundable, { auth, paginationOpts: page })],
+    ['byStatus', (t, auth) => t.query(api.payments.byStatus, { auth, status: 'paid', paginationOpts: page })],
     ['issues', (t, auth) => t.query(api.payments.issues, { auth, paginationOpts: page })],
     ['openCount', (t, auth) => t.query(api.payments.openCount, { auth })],
     ['checkout', (t, auth) => t.query(api.payments.checkout, { auth, checkoutId: 'x' })],
@@ -133,6 +134,19 @@ describe('adminApi', () => {
     expect(await t.query(api.payments.checkout, { auth: 'boss', checkoutId })).toMatchObject({ checkout: { refundedCents: 1000 }, refunds: [{ approvedBy: 'Bo', status: 'sent' }] })
     await expect(t.mutation(api.payments.requestRefund, { auth: 'boss', checkoutId, amountCents: 2000, reason: 'Too much' })).rejects.toThrow(/Only \$15\.00 is left/)
     await expect(t.mutation(api.payments.requestRefund, { auth: 'boss', checkoutId, amountCents: -5, reason: 'Negative' })).rejects.toThrow(/at least one cent/)
+  })
+
+  test('payments are listed by status for the page’s tabs, a refunded one still under paid', async () => {
+    const t = createTest()
+    await t.mutation(api.host.addAdmin, { token: 'desk', name: 'Sam', role: 'staff' })
+    const paid = await t.action(api.shop.buy, { processor: 'stripe', method: 'card', refId: 'o1' })
+    await t.fetch('/stripe/webhook', await stripe.pay((await t.query(api.shop.status, { id: paid.checkoutId }))!.processorCheckoutId!))
+    const left = await t.action(api.shop.buy, { processor: 'stripe', method: 'card', refId: 'o2' })
+    await t.fetch('/stripe/webhook', await stripe.expire((await t.query(api.shop.status, { id: left.checkoutId }))!.processorCheckoutId!))
+    const list = async (status: 'paid' | 'failed' | 'abandoned') => (await t.query(api.payments.byStatus, { auth: 'desk', status, paginationOpts: page })).page.map((c) => c.id)
+    expect(await list('paid')).toEqual([paid.checkoutId])
+    expect(await list('abandoned')).toEqual([left.checkoutId])
+    expect(await list('failed')).toEqual([])
   })
 
   test('the app’s notes on a refund (an answer its page asked for) are kept in the ledger and reach on.refunded', async () => {
