@@ -390,6 +390,11 @@ describe('rate limits on the saved-method entries', () => {
     expect(Object.keys(payments.publicApi()).sort()).toEqual(['completeReturn', 'cancelCheckout', 'quoteInputs'].sort())
     expect(cases.map(([name]) => name)).toEqual(expect.arrayContaining(['completeReturn', 'cancelCheckout']))
   })
+  test('cancelCheckout for a checkout that doesn’t exist counts nothing, so made-up ids can’t use up the shared limit', async () => {
+    const t = createTest()
+    for (let i = 0; i < 25; i++) expect(await t.action(api.payments.cancelCheckout, { checkoutId: `nothing-${i}` })).toBeNull()
+    expect(await t.action(api.payments.cancelCheckout, { checkoutId: await checkoutFor(t) })).toEqual({ status: 'abandoned' })
+  })
   test.each(cases)('%s is limited per payer', async (_name, allowed, call) => {
     const t = createTest()
     for (let i = 0; i < allowed; i++) {

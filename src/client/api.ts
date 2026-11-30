@@ -320,6 +320,9 @@ export function publicApi<C extends GenericValidator>(p: Payments<C>) {
       args: { checkoutId: v.string() },
       handler: async (ctx, { checkoutId }): Promise<{ status: string } | null> => {
         if (!checkoutId || checkoutId.length > 64) return null
+        // Counted only for a checkout of this app, as completeReturn is: a made-up id asks nothing and costs no one.
+        const c = await ctx.runQuery(p.component.checkouts.get, { id: checkoutId })
+        if (!c || c.app !== p.app) return null
         await p.takeLimits(ctx, 'cancel', `checkout:${checkoutId}`, 4)
         return await p.cancel(ctx, checkoutId)
       },
