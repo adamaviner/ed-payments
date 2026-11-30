@@ -6,6 +6,7 @@ import { type DeclineKind } from '../core/declines.js'
 import { chargeTimeOf, retryTime, shiftPeriod } from '../core/schedule.js'
 import { DAY, HOUR, tellHost, changed, scheduleIssueKey, scheduleForThing } from './scheduleHelpers.js'
 import { resolveIssue } from './lib.js'
+import { takenFromLapsed } from './chain.js'
 
 /** A checkout was made for a schedule (checkouts.create): it is the period's latest try. */
 export async function noteScheduleCheckout(ctx: MutationCtx, scheduleId: Id<'schedules'>, checkoutId: Id<'checkouts'>, period: string, offSession: boolean, now: number) {
@@ -128,7 +129,7 @@ export async function schedulePaid(ctx: MutationCtx, c: CheckoutDoc, paid: { pai
 /**
  * A schedule's charge was refused, bounced or given up. The current period is retried or lapses. A
  * bank debit that bounces after the schedule moved on takes it back to that period, unless the next
- * period was already tried; then the host is only told.
+ * period was already tried, or the schedule lapsed and another schedule or payment has its thing; then the host is only told.
  */
 export async function scheduleFailed(ctx: MutationCtx, c: CheckoutDoc, f: { reason: string; declineCode?: string; kind?: DeclineKind; wasProcessing: boolean }, now: number) {
   const s = c.scheduleId ? await ctx.db.get(c.scheduleId) : null
@@ -137,7 +138,9 @@ export async function scheduleFailed(ctx: MutationCtx, c: CheckoutDoc, f: { reas
   if (s.status === 'starting') return await notStarted(ctx, s, 'The first payment failed.', now)
   const kind = f.kind ?? 'soft'
   if (s.period === period) return await failPeriod(ctx, s, { period, reason: f.reason, declineCode: f.declineCode, kind, now, checkoutId: c._id })
-  if (f.wasProcessing && s.period === shiftPeriod(period, 1) && s.periodAttempts === 0) {
+  // A lapsed one goes back only while nothing else has its thing (one live schedule per thing), as for resume and update.
+  const backAllowed = s.status !== 'lapsed' || !(await takenFromLapsed(ctx, s))
+  if (f.wasProcessing && s.period === shiftPeriod(period, 1) && s.periodAttempts === 0 && backAllowed) {
     const lastPaidPeriod = s.lastPaidPeriod === period ? undefined : s.lastPaidPeriod
     const back = { ...s, period, failures: 0, lastPaidPeriod }
     await ctx.db.patch(s._id, { period, failures: 0, firstFailedAt: undefined, lastPaidPeriod, status: s.status === 'lapsed' ? 'active' : s.status })

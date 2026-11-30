@@ -630,3 +630,53 @@ test('a schedule on a saved method the library has no row for is charged, whiche
     expect(await mutate(pay.schedules.claim, { id, app: 'test', now: NOW })).toMatchObject({ action: 'charge', paymentMethodId: pm })
   }
 })
+
+test('a lapsed schedule a late bounced debit takes back doesn’t become active while another schedule has the thing', async () => {
+  const { mutate, read } = setup()
+  const thing = { app: 'test', ref: { type: 'monthly', id: 'm1' }, purpose: 'donation' }
+  const schedule = (paymentMethodId: string) =>
+    mutate(pay.schedules.create, {
+      ...thing,
+      owner: { type: 'donor', id: 'd1' },
+      description: 'Monthly gift',
+      payer: { email: 'd@example.org' },
+      processor: 'stripe',
+      method: 'ach',
+      paymentMethodId,
+      amountCents: 2500,
+      anchorDay: 1,
+      hourUTC: 15,
+      retryDays: [3],
+      firstChargeAt: NOW,
+      callbacks: {},
+      now: NOW,
+    })
+  const charge = (scheduleId: string, period: string, kind: 'offSession' | 'onSession') =>
+    mutate(pay.checkouts.create, {
+      ...thing,
+      description: 'Monthly gift',
+      amountCents: 2500,
+      processor: 'stripe',
+      method: 'ach',
+      payer: { email: 'd@example.org' },
+      returnUrl: 'https://app.example.org/back',
+      cancelUrl: 'https://app.example.org/cancel',
+      expiresAt: NOW + DAY,
+      callbacks: {},
+      kind,
+      paymentMethodId: 'pm_1',
+      scheduleId,
+      schedulePeriod: period,
+      now: NOW,
+    })
+  const { id: lapsed } = await schedule('pm_1')
+  const debit = await charge(lapsed, '2030-01', 'offSession')
+  await mutate(pay.checkouts.markProcessing, { id: debit, now: NOW })
+  const retry = await charge(lapsed, '2030-02', 'onSession')
+  await mutate(pay.checkouts.settleFailed, { id: retry, reason: 'Card removed', declineKind: 'hard', now: NOW })
+  expect(await read(pay.schedules.get, { id: lapsed })).toMatchObject({ status: 'lapsed', period: '2030-02' })
+  const { id: other } = await schedule('pm_2')
+  await mutate(pay.checkouts.settleFailed, { id: debit, reason: 'The bank returned the debit.', now: NOW + 1 })
+  expect(await read(pay.schedules.get, { id: lapsed })).toMatchObject({ status: 'lapsed' })
+  expect(await read(pay.schedules.get, { id: other })).toMatchObject({ status: 'active' })
+})
