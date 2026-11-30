@@ -1,5 +1,5 @@
 // What a saved method may be. One source for the server (SetupIntents, on-session PaymentIntents)
-// and the browser (the Payment Element in deferred-intent mode, see src/react/stripe.tsx): Stripe
+// and the browser (the Payment Element in deferred-intent mode, see src/react/stripeElements.ts): Stripe
 // refuses to confirm an intent whose method types or options differ from the form's.
 
 import type { SavedMethodKind } from './types.js'
