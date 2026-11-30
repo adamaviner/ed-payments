@@ -10,7 +10,7 @@ import { DEFAULT_CHARGE_HOUR_UTC, DEFAULT_RETRY_DAYS, anchorDayOf, isAnchorDay }
 import { isMethodFor, type Method, type Payer, type Processor, type Ref } from '../core/types.js'
 import type { Payments, RunActionCtx, RunMutationCtx, RunQueryCtx, SchedulerCtx, StartArgs, StartUi, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
 import { getOrderOrNull, orderVault } from '../core/paypal.js'
-import { MAX_START_OVERS, STALE_PRESS, begin, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
+import { MAX_START_OVERS, STALE_PRESS, beginScheduleFirst, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
 import { chargeOffSession, chargeTarget } from './offSession.js'
 import { ensureCustomer, verifyOwner } from './saved.js'
 import { savePaypalMethod } from './paypalVault.js'
@@ -205,7 +205,7 @@ async function startScheduleCheckoutOnce<T>(
   })
   const schedule = await ctx.runQuery(p.component.schedules.get, { id: scheduleId })
   try {
-    const started = await begin(
+    const started = await beginScheduleFirst(
       p,
       ctx,
       {
