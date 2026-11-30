@@ -2,6 +2,13 @@
 
 What changed in each release, and what an app that uses the library has to do about it. Newest first.
 
+## Unreleased
+
+Not breaking; nothing to do.
+
+- **Stripe's forms open the first method:** the Payment Element is made with `layout: { type: 'accordion', defaultCollapsed: false }`.
+  With no layout, Stripe sometimes started the form collapsed, so a payer who had already picked the Card tab had to open Card again.
+
 ## v0.13.0
 
 Breaking for hosts that show `PaymentsAdminPage`: export the new admin function `byStatus` beside the others

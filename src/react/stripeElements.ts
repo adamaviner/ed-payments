@@ -38,6 +38,7 @@ export interface StripeError {
 /** The Payment Element's own options: the order of the tabs, the billing details it doesn't ask for, and Link hidden. */
 export interface ElementOptions {
   paymentMethodOrder: string[]
+  layout: { type: 'accordion'; defaultCollapsed: false }
   fields?: { billingDetails: { name: 'never'; email: 'never' } }
   wallets?: { link: 'never' }
 }
@@ -114,8 +115,11 @@ export function onPagePaymentElementsOptions(amountCents: number, o: { saveForLa
   return o.saveForLater ? { ...options, setupFutureUsage: 'off_session' } : options
 }
 
-/** Card first, then the bank account (SAVED_METHOD_TYPES is in that order). */
-export const ELEMENT_OPTIONS: ElementOptions = { paymentMethodOrder: [...SAVED_METHOD_TYPES] }
+/**
+ * Card first, then the bank account (SAVED_METHOD_TYPES is in that order), the first one open: with no layout, Stripe
+ * sometimes starts the form collapsed, so a payer who already picked Card has to open Card again.
+ */
+export const ELEMENT_OPTIONS: ElementOptions = { paymentMethodOrder: [...SAVED_METHOD_TYPES], layout: { type: 'accordion', defaultCollapsed: false } }
 
 /** With the payer given by the app: Stripe's fields don't ask their name and email again. */
 const PAYER_FIELDS: ElementOptions = { ...ELEMENT_OPTIONS, fields: { billingDetails: { name: 'never', email: 'never' } } }
