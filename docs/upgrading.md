@@ -27,6 +27,8 @@ library must be recorded once before it is charged; host tests need a PayPal web
 - **A bank payment that arrives as processing for a thing another payment or schedule already has** no longer calls
   `onProcessing` or starts or advances a schedule; it is owed back (`onRefundNeeded`) when it settles. A first payment
   that arrives after its schedule ended unstarted no longer restarts that schedule once another schedule has the thing.
+- **A late bounced debit** no longer sets a lapsed schedule back to active while another schedule or payment has its
+  thing; `scheduleFailed` is still called.
 - **Processing payments are read again every 6 hours** by the sweep, so a bank payment whose webhook was lost still
   settles. Nothing to do; the component adds an index for it.
 - **`truncated`** is new on `ReconcileResult` and on the PayPal history result: true when PayPal's Transaction Search had
