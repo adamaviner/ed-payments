@@ -11,7 +11,8 @@ import { findSavedMethod } from './lib.js'
 import { METHOD_NOT_SAVED, METHOD_REMOVED } from '../core/declines.js'
 import { chargeTimeOf, isAnchorDay, periodOf } from '../core/schedule.js'
 import { scheduleView, LIVE, viewSchedule } from './scheduleView.js'
-import { HOUR, MAX_AHEAD_MS, VAULT_WAIT_MS, VAULT_CHECK_MS, load, type ScheduleChange, changed, unpaidFrom, restartAt } from './scheduleHelpers.js'
+import { HOUR, MAX_AHEAD_MS, VAULT_WAIT_MS, VAULT_CHECK_MS, load, type ScheduleChange, changed, unpaidFrom, restartAt, scheduleForThing } from './scheduleHelpers.js'
+import { sameValue } from '../core/values.js'
 import { failPeriod } from './schedulePeriods.js'
 import { paypalSaved, takesFirstMethod, keepPaypalMethod, attach } from './scheduleMethod.js'
 
@@ -37,15 +38,22 @@ export const create = mutation({
     context: v.optional(v.any()),
     now: v.number(),
   },
-  returns: v.string(),
+  returns: v.object({ id: v.string(), created: v.boolean(), lastCheckoutId: v.union(v.string(), v.null()) }),
   handler: async (ctx, { now, firstChargeAt, ...a }) => {
     if (!Number.isInteger(a.amountCents) || a.amountCents < 1) throw new ConvexError('A schedule needs an amount of at least one cent.')
     if (!isAnchorDay(a.anchorDay)) throw new ConvexError('A schedule’s day of the month must be 1 to 28.')
     if (!Number.isInteger(a.hourUTC) || a.hourUTC < 0 || a.hourUTC > 23) throw new ConvexError('A schedule’s hour must be 0 to 23 (UTC).')
     if (firstChargeAt > now + MAX_AHEAD_MS) throw new ConvexError('A schedule can’t start more than two years ahead.')
     if (a.retryDays.some((d) => !(d > 0)) || a.retryDays.some((d, i) => i > 0 && d <= a.retryDays[i - 1])) throw new ConvexError('Retry days must be positive and increasing.')
+    // One schedule per thing, decided here so a double submit makes one. A first payment's start (no method yet) is
+    // refused by checkouts.createForRef instead, which also counts the thing's checkouts.
+    const live = a.paymentMethodId ? await scheduleForThing(ctx, a) : null
+    if (live) {
+      if (!sameSchedule(live, a)) throw new ConvexError('This already has a schedule. Change or cancel that one instead.')
+      return { id: live._id as string, created: false, lastCheckoutId: live.lastCheckoutId ?? null }
+    }
     const at = Math.max(firstChargeAt, now)
-    return await ctx.db.insert('schedules', {
+    const id = await ctx.db.insert('schedules', {
       ...a,
       interval: 'month',
       status: a.paymentMethodId ? 'active' : 'starting',
@@ -57,8 +65,25 @@ export const create = mutation({
       createdAt: now,
       updatedAt: now,
     })
+    return { id: id as string, created: true, lastCheckoutId: null }
   },
 })
+
+/** The same schedule asked for again (a double submit, a retried action): every field the app gave matches, as a reused charge key's must. */
+const sameSchedule = (
+  s: Doc<'schedules'>,
+  a: Omit<Doc<'schedules'>, '_id' | '_creationTime' | 'interval' | 'status' | 'nextChargeAt' | 'period' | 'firstPeriod' | 'periodAttempts' | 'failures' | 'createdAt' | 'updatedAt'>,
+) =>
+  s.owner.type === a.owner.type &&
+  s.owner.id === a.owner.id &&
+  s.paymentMethodId === a.paymentMethodId &&
+  s.amountCents === a.amountCents &&
+  s.anchorDay === a.anchorDay &&
+  s.description === a.description &&
+  s.processor === a.processor &&
+  s.method === a.method &&
+  sameValue(s.payer, a.payer) &&
+  sameValue(s.context ?? null, a.context ?? null)
 
 /** A starting schedule whose first checkout couldn't even be made (the app's call threw): gone, as if never asked for. */
 export const discard = mutation({

@@ -550,7 +550,7 @@ describe('scans that page past what they skip', () => {
         now: NOW,
       })
     await make('other')
-    const ours = await make('test')
+    const { id: ours } = await make('test')
     expect(await read(pay.schedules.due, { app: 'test', now: NOW + DAY, limit: 1 })).toEqual([{ id: ours, app: 'test' }])
   })
 })
@@ -580,7 +580,7 @@ test('a schedule on a saved method the library has no row for is charged, whiche
     ['pm_unknown', 'stripe'],
     ['paypal:unknown', 'paypal'],
   ] as const) {
-    const id = await make(pm, processor)
+    const { id } = await make(pm, processor)
     expect(await mutate(pay.schedules.claim, { id, app: 'test', now: NOW })).toMatchObject({ action: 'charge', paymentMethodId: pm })
   }
 })

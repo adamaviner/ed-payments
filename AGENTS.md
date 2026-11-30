@@ -67,7 +67,11 @@ The README has the API and the "Adopt in 5 steps" set-up.
 12. **Repeating charges are schedules.** Never write your own cron that calls `chargeSaved` every month:
     `startSchedule` (a saved method) or `startScheduleCheckout` (a first payment that saves it) and the
     exported `worker().schedules` own the dates, the idempotency keys, the retries (3, 5, 7 days, then
-    lapsed; hard declines at once) and processor-side removal. The processor for a new card is yours to
+    lapsed; hard declines at once) and processor-side removal. **One live schedule per thing** (your `ref` and
+    `purpose`): `startSchedule` again returns the schedule already there when every field matches (a double
+    submit charges once) and refuses otherwise ("This already has a schedule."); `start` and `startScheduleCheckout`
+    for a thing with a schedule are refused as paid. A lapsed schedule counts (it can be resumed); a cancelled one
+    doesn't. A second schedule on one ref needs its own purpose. The processor for a new card is yours to
     choose (`quote` on the monthly amount) and pass in. Record a period in `scheduleCharged`, send
     the failed-charge email from `scheduleFailed` on `attempt === 1` (and staff on `final`), and confirmations
     from `scheduleChanged`. Changes go through `updateSchedule` / `pauseSchedule` / `resumeSchedule` /

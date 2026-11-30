@@ -10,7 +10,8 @@ import { createPaypalOrder, paypalPayment, startPaypal, startStripe } from './ho
 import { cancel } from './hostedReturn.js'
 import { orderPaid, settlePaypalOrder } from './hostedSettle.js'
 import { anchorDayOf } from '../core/schedule.js'
-import { cleanPayer, errorText, sameValue } from './util.js'
+import { cleanPayer, errorText } from './util.js'
+import { sameValue } from '../core/values.js'
 
 /** A new PayPal order for an on-page checkout, under the same checkout: no new start is counted. Returns its id, or null when the checkout has moved on. */
 export async function reorder(p: Payments, ctx: RunActionCtx, c: Checkout): Promise<string | null> {

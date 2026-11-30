@@ -1692,7 +1692,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           ref: { id: string; type: string };
           retryDays: Array<number>;
         },
-        string,
+        { created: boolean; id: string; lastCheckoutId: string | null },
         Name
       >;
       discard: FunctionReference<

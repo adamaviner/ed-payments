@@ -49,6 +49,16 @@ export async function changed(ctx: MutationCtx, before: Doc<'schedules'>, change
   await tellHost(ctx, before._id, 'onChanged', { changes, previousStatus: before.status, previousAmountCents: before.amountCents, reason: o.reason ?? null, by: o.by ?? null }, o.now)
 }
 
+/**
+ * The thing's schedule (an app's ref and purpose) that pays it: one running, paused, past due or lapsed (a lapsed one can
+ * start again). Not a cancelled one, nor one starting: a starting schedule's first payment is a checkout, which counts as one.
+ */
+export async function scheduleForThing(ctx: QueryCtx, t: { app: string; ref: { type: string; id: string }; purpose: string }): Promise<Doc<'schedules'> | null> {
+  const rows = ctx.db.query('schedules').withIndex('by_ref', (q) => q.eq('ref.type', t.ref.type).eq('ref.id', t.ref.id))
+  for await (const s of rows) if (s.app === t.app && s.purpose === t.purpose && s.status !== 'cancelled' && s.status !== 'starting') return s
+  return null
+}
+
 /** The next period that hasn't been paid, at or after `period`. */
 export const unpaidFrom = (s: Pick<Doc<'schedules'>, 'lastPaidPeriod'>, period: string) => (s.lastPaidPeriod && period <= s.lastPaidPeriod ? shiftPeriod(s.lastPaidPeriod, 1) : period)
 

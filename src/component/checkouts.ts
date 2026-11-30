@@ -10,6 +10,7 @@ import { dollars } from '../core/money.js'
 import { callbacks, checkoutKind, checkoutStatus, declineKind, method, payer, processor, ref } from './schema.js'
 import { giveBackOne, limitsArg, takeAll } from './limits.js'
 import { noteScheduleCheckout, scheduleAbandoned, scheduleFailed, schedulePaid, scheduleProcessing } from './schedules.js'
+import { scheduleForThing } from './scheduleHelpers.js'
 
 const already = v.object({ outcome: v.literal('already_handled'), status: checkoutStatus })
 
@@ -116,7 +117,8 @@ export const createCharge = mutation({
 /**
  * create for start and startScheduleCheckout: one payment per thing, an app's ref and purpose. Decided in this
  * transaction, so two starts at once (two tabs, a reload, a double press) make one checkout:
- * - a payment for the thing that is paid or on its way (paidForRef; a paid first payment of a cancelled schedule no longer counts) refuses the start, nothing made ({ paid });
+ * - a payment for the thing that is paid or on its way (paidForRef; a paid first payment of a cancelled schedule no longer counts), or a schedule
+ *   for it (scheduleForThing, whatever started it), refuses the start, nothing made ({ paid });
  * - with replaces, the earlier checkout (when it is this app's for the same ref and purpose) is marked replacedBy, and one
  *   already replaced gives the replacing checkout's id back (created: false), with nothing made and no start counted;
  * - another checkout for the thing still open gives its id back the same way, for the caller to start again with it as replaces.
@@ -129,7 +131,7 @@ export const createForRef = mutation({
     const old = oldId ? await ctx.db.get(oldId) : null
     const same = old && old.app === a.app && old.ref.type === a.ref.type && old.ref.id === a.ref.id && old.purpose === a.purpose ? old : null
     if (same?.replacedBy) return { id: same.replacedBy, created: false }
-    const paid = await paidForRef(ctx, a)
+    const paid = (await paidForRef(ctx, a)) ?? ((await scheduleForThing(ctx, a)) ? 'paid' : null)
     if (paid) return { paid }
     const open = await openForRef(ctx, a, same?._id)
     if (open) return { id: open, created: false }

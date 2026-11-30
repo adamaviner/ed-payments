@@ -124,7 +124,7 @@ export async function startSchedule<T>(p: Payments, ctx: SchedulerCtx, a: StartS
   const target = await p.chargeTarget(ctx, { owner: a.owner, paymentMethodId: a.paymentMethodId, stripeCustomerId: a.stripeCustomerId })
   const now = Date.now()
   const firstChargeAt = Math.max(a.firstChargeAt ?? now, now)
-  const scheduleId = await ctx.runMutation(p.component.schedules.create, {
+  const made = await ctx.runMutation(p.component.schedules.create, {
     app: p.app,
     owner: a.owner,
     ref: a.ref,
@@ -142,8 +142,9 @@ export async function startSchedule<T>(p: Payments, ctx: SchedulerCtx, a: StartS
     context: a.context,
     now,
   })
-  const checkoutId = firstChargeAt <= now ? await chargeDue(p, ctx, scheduleId) : null
-  return { scheduleId, checkoutId }
+  if (!made.created) return { scheduleId: made.id, checkoutId: made.lastCheckoutId }
+  const checkoutId = firstChargeAt <= now ? await chargeDue(p, ctx, made.id) : null
+  return { scheduleId: made.id, checkoutId }
 }
 
 export async function startScheduleCheckout<T>(p: Payments, ctx: RunActionCtx, a: StartScheduleCheckoutArgs<T>): Promise<(StartedRedirect | StartedEmbedded | StartedOnPage) & { scheduleId: string }> {
@@ -184,7 +185,7 @@ async function startScheduleCheckoutOnce<T>(
     paypalCustomerId = (await ctx.runQuery(p.component.customers.paypalCustomer, { app: p.app, owner: a.owner })) ?? undefined
   }
   const now = Date.now()
-  const scheduleId = await ctx.runMutation(p.component.schedules.create, {
+  const { id: scheduleId } = await ctx.runMutation(p.component.schedules.create, {
     app: p.app,
     owner: a.owner,
     ref: a.ref,

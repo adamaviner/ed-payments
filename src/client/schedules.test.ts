@@ -283,6 +283,39 @@ describe('a schedule on a saved method', () => {
     expect(await other.text()).toBe('foreign')
   })
 
+  test('one live schedule per thing: startSchedule again with the same fields gives the same schedule and charges once; other fields are refused', async () => {
+    const { t, saved, start, charges, calls } = setup()
+    const pm = await saved()
+    const first = await start(pm)
+    expect(await start(pm)).toEqual(first)
+    expect(charges()).toHaveLength(1)
+    expect(await t.query(api.monthly.list, { donor: 'd1' })).toHaveLength(1)
+    await expect(start(pm, { amountCents: 3000 })).rejects.toThrow('This already has a schedule. Change or cancel that one instead.')
+    expect(charges()).toHaveLength(1)
+    expect(await calls('scheduleCharged')).toHaveLength(1)
+  })
+
+  test('one live schedule per thing: a schedule on a saved method refuses a first-payment start for the same thing until it is cancelled', async () => {
+    const { t, saved, start, charges } = setup()
+    const pm = await saved()
+    const { scheduleId } = await start(pm)
+    await expect(t.action(api.monthly.startCheckout, { donor: 'd1', processor: 'stripe', method: 'card' })).rejects.toThrow('This is already paid.')
+    expect(await t.query(api.monthly.list, { donor: 'd1' })).toHaveLength(1)
+    await t.mutation(api.monthly.cancel, { scheduleId, reason: 'Moving away' })
+    const again = await start(pm, { amountCents: 3000 })
+    expect(again.scheduleId).not.toBe(scheduleId)
+    expect(charges()).toHaveLength(2)
+  })
+
+  test('one live schedule per thing: a lapsed schedule still counts, as it can start again', async () => {
+    const { saved, start, runAt } = setup()
+    const pm = await saved()
+    await start(pm)
+    stripe.setBehaviour(pm, 'lost')
+    await runAt('2030-02-01T15:05:00Z')
+    await expect(start(pm, { amountCents: 3000 })).rejects.toThrow('This already has a schedule.')
+  })
+
   test('a bank debit that bounces after the schedule moved on takes it back to that period', async () => {
     const { t, calls, schedule, saved, runAt, start } = setup()
     const bank = await saved('d1', 'bank')
