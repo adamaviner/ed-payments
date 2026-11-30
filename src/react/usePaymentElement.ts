@@ -3,7 +3,20 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { loadScript, STRIPE_JS, useSlow, type Load } from './embedded.js'
 import { useLatest } from './hooks.js'
-import { ELEMENT_OPTIONS, stripeJs, type ElementOptions, type Elements, type Form, type InPlace, type PaymentElement, type StripeAppearance, type StripeElementsOptions } from './stripeElements.js'
+import {
+  defaultValuesFor,
+  ELEMENT_OPTIONS,
+  stripeJs,
+  type DefaultValues,
+  type ElementOptions,
+  type Elements,
+  type Form,
+  type InPlace,
+  type Payer,
+  type PaymentElement,
+  type StripeAppearance,
+  type StripeElementsOptions,
+} from './stripeElements.js'
 
 export interface PaymentElementProps {
   publishableKey: string
@@ -17,6 +30,8 @@ export interface PaymentElementProps {
   inPlace?: boolean
   /** A press is under way: changes in place wait, so the form stays what the intent is made for. */
   hold?: boolean
+  /** The payer's name and email, filled in for Link and any field Stripe still shows; a new one is filled in in place. */
+  payer?: Payer
 }
 
 /**
@@ -28,9 +43,19 @@ export interface PaymentElementProps {
  * payment form waits for an amount Stripe takes (a whole number of cents above zero) before it mounts, and an amount
  * that isn't one later leaves the form at the last one; `amountOk` says whether the current one is.
  */
-export function usePaymentElement({ publishableKey, options: { amount, ...options }, appearance, onChange = () => {}, element = ELEMENT_OPTIONS, inPlace = false, hold = false }: PaymentElementProps) {
+export function usePaymentElement({
+  publishableKey,
+  options: { amount, ...options },
+  appearance,
+  onChange = () => {},
+  element = ELEMENT_OPTIONS,
+  inPlace = false,
+  hold = false,
+  payer,
+}: PaymentElementProps) {
   // Set as soon as they are made, so a new appearance reaches a form still loading.
   const elementsRef = useRef<Elements | null>(null)
+  const elementRef = useRef<PaymentElement | null>(null)
   // The settings a form was mounted with or last updated to, so the in-place effect leaves a new form alone.
   const shownRef = useRef<string | null>(null)
   const { amountOk, lastAmount, mountable } = useAmountToMount(amount)
@@ -40,9 +65,11 @@ export function usePaymentElement({ publishableKey, options: { amount, ...option
   const appearanceKey = JSON.stringify(appearance ?? {})
   useRestyle(elementsRef, appearanceKey, amountOk ? amount : undefined)
   const { refusedChange, updated } = useChangeInPlace(elementsRef, shownRef, JSON.stringify(inPlace ? changing : null), hold)
-  const latest = useLatest<Now>({ appearanceKey, lastAmount, onChange, changing })
+  const defaultsKey = JSON.stringify(payer ? defaultValuesFor(payer) : null)
+  const defaultsShownRef = useFillIn(elementRef, defaultsKey)
+  const latest = useLatest<Now>({ appearanceKey, defaultsKey, lastAmount, onChange, changing })
   const mount: Mount = { publishableKey, optionsKey: JSON.stringify({ mount: inPlace ? fixed : options, refusedChange }), elementKey: JSON.stringify(element), inPlace, mountable }
-  const { box, form, load } = useMountedElement(mount, elementsRef, shownRef, latest)
+  const { box, form, load } = useMountedElement(mount, { elementsRef, elementRef, shownRef, defaultsShownRef }, latest)
   return { box, form, load, amountOk, updated, waiting: !mountable }
 }
 
@@ -68,6 +95,18 @@ function useRestyle(elementsRef: RefObject<Elements | null>, appearanceKey: stri
   useEffect(() => {
     if (amount !== undefined) void elementsRef.current?.update({ amount })
   }, [elementsRef, amount])
+}
+
+/** A new payer filled in on the mounted element; the ref holds the defaults a form was made with, so a new form isn't updated to what it already has. */
+function useFillIn(elementRef: RefObject<PaymentElement | null>, defaultsKey: string) {
+  const defaultsShownRef = useRef<string | null>(null)
+  useEffect(() => {
+    const element = elementRef.current
+    if (!element || defaultsKey === 'null' || defaultsShownRef.current === defaultsKey) return
+    defaultsShownRef.current = defaultsKey
+    element.update({ defaultValues: JSON.parse(defaultsKey) as DefaultValues })
+  }, [elementRef, defaultsKey])
+  return defaultsShownRef
 }
 
 /**
@@ -98,7 +137,7 @@ function useChangeInPlace(elementsRef: RefObject<Elements | null>, shownRef: Ref
 /** What mounts the element again when it changes (as strings, so objects made fresh on every render don't). */
 type Mount = { publishableKey: string; optionsKey: string; elementKey: string; inPlace: boolean; mountable: boolean }
 /** What a mount reads as it is when Stripe.js has loaded, without mounting again when it changes. */
-type Now = { appearanceKey: string; lastAmount: number | undefined; onChange: () => void; changing: InPlace }
+type Now = { appearanceKey: string; defaultsKey: string; lastAmount: number | undefined; onChange: () => void; changing: InPlace }
 
 /** The Elements options for a mount: its own, with the in-place settings, amount and appearance as they are now. */
 function elementsOptionsNow(optionsKey: string, inPlace: boolean, now: Now): StripeElementsOptions {
@@ -112,7 +151,16 @@ function elementsOptionsNow(optionsKey: string, inPlace: boolean, now: Now): Str
 }
 
 /** Loads Stripe.js and mounts the element in `box` while `mountable`; `form` is set once Stripe says it is ready. */
-function useMountedElement(mount: Mount, elementsRef: RefObject<Elements | null>, shownRef: RefObject<string | null>, latest: RefObject<Now>) {
+/** The refs a mount sets: the Elements and element made, the in-place settings and the defaults they were made with. */
+type MountRefs = {
+  elementsRef: RefObject<Elements | null>
+  elementRef: RefObject<PaymentElement | null>
+  shownRef: RefObject<string | null>
+  defaultsShownRef: RefObject<string | null>
+}
+
+function useMountedElement(mount: Mount, refs: MountRefs, latest: RefObject<Now>) {
+  const { elementsRef, elementRef, shownRef, defaultsShownRef } = refs
   const box = useRef<HTMLDivElement>(null)
   const form = useRef<Form | null>(null)
   const [load, setLoad] = useState<Load>('loading')
@@ -137,8 +185,11 @@ function useMountedElement(mount: Mount, elementsRef: RefObject<Elements | null>
         const elements = stripe.elements(elementsOptionsNow(optionsKey, inPlace, latest.current))
         elementsRef.current = elements
         if (inPlace) shownRef.current = JSON.stringify(latest.current.changing)
-        const made = elements.create('payment', JSON.parse(elementKey) as ElementOptions)
+        const defaults = JSON.parse(latest.current.defaultsKey) as DefaultValues | null
+        const made = elements.create('payment', { ...(JSON.parse(elementKey) as ElementOptions), ...(defaults ? { defaultValues: defaults } : {}) })
+        defaultsShownRef.current = latest.current.defaultsKey
         element = made
+        elementRef.current = made
         made.on('ready', () => {
           if (!live) return
           form.current = { stripe, elements }
@@ -155,9 +206,10 @@ function useMountedElement(mount: Mount, elementsRef: RefObject<Elements | null>
       live = false
       form.current = null
       elementsRef.current = null
+      elementRef.current = null
       element?.destroy()
     }
-  }, [publishableKey, optionsKey, elementKey, latest, mountable, inPlace, elementsRef, shownRef])
+  }, [publishableKey, optionsKey, elementKey, latest, mountable, inPlace, elementsRef, elementRef, shownRef, defaultsShownRef])
 
   return { box, form, load }
 }

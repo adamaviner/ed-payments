@@ -240,6 +240,20 @@ describe('on-page payments through the library', () => {
     expect(((await (await pp('GET', `/v2/checkout/orders/${started.onPage.orderId}`)).json()) as { status: string }).status).toBe('CREATED')
     expect((await pp('POST', `/v2/checkout/orders/${started.onPage.orderId}/confirm-payment-source`, cardSource(`Sandbox Donor ${appRun}`))).status).toBe(200)
     expect(await t.action(api.shop.back, { processor: 'paypal', token: started.onPage.orderId })).toEqual({ checkoutId: started.checkoutId, status: 'paid' })
+    const paid = (await (await pp('GET', `/v2/checkout/orders/${started.onPage.orderId}`)).json()) as { payment_source?: { card?: { name?: string } } }
+    expect(paid.payment_source?.card?.name).toBe(`Sandbox Donor ${appRun}`)
+  })
+
+  test('Card Fields without their name field (the page knows the payer): the payer’s name from the start is the paid card’s', async () => {
+    const { t } = harness()
+    const started = await t.action(api.shop.buyOnPage, { processor: 'paypal', method: 'card', amountCents: 2500, name: 'Ada Sandbox Lovelace' })
+    if (started.onPage.processor !== 'paypal') throw new Error('expected a PayPal on-page payment')
+    const pp = await paypalAs()
+    const { name: _typed, ...card } = cardSource('').payment_source.card
+    expect((await pp('POST', `/v2/checkout/orders/${started.onPage.orderId}/confirm-payment-source`, { payment_source: { card } })).status).toBe(200)
+    expect(await t.action(api.shop.back, { processor: 'paypal', token: started.onPage.orderId })).toEqual({ checkoutId: started.checkoutId, status: 'paid' })
+    const order = (await (await pp('GET', `/v2/checkout/orders/${started.onPage.orderId}`)).json()) as { payment_source?: { card?: { name?: string } } }
+    expect(order.payment_source?.card?.name).toBe('Ada Sandbox Lovelace')
   })
 
   test('a declined card: the return says declined and re-ordered, the old order takes no other card, and the next press (replaces) pays the new order on the same checkout', async () => {

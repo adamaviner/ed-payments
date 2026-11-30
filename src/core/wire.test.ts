@@ -14,6 +14,7 @@ import {
   dollars,
   formEncode,
   orderBody,
+  setupTokenBody,
   orderCapture,
   orderCustomId,
   parsePaypalEvent,
@@ -270,6 +271,22 @@ describe('PayPal', () => {
     expect(body).not.toHaveProperty('payment_source')
     expect(body.purchase_units[0]).toMatchObject({ custom_id: 'market:k1', amount: { currency_code: 'USD', value: '25.29' } })
     expect(body).toMatchObject({ intent: 'CAPTURE', application_context: { shipping_preference: 'NO_SHIPPING', user_action: 'PAY_NOW', brand_name: 'Earthdance' } })
+  })
+
+  test('the payer’s name reaches a card typed into Card Fields without their name field: on the buttons’ order as payer, on a saving card order and a card setup token as the card’s', () => {
+    const base = { customId: 'market:k1', description: 'd', amountCents: 2529, returnUrl: 'https://r', cancelUrl: 'https://c' }
+    expect(orderBody({ ...base, embedded: true, payerName: '  Ada  King Lovelace ' })).toMatchObject({ payer: { name: { given_name: 'Ada King', surname: 'Lovelace' } } })
+    expect(orderBody({ ...base, embedded: true, payerName: 'Cher' })).toHaveProperty('payer', { name: { given_name: 'Cher' } })
+    expect(orderBody({ ...base, embedded: true, payerName: ' ' })).not.toHaveProperty('payer')
+    expect(orderBody({ ...base, embedded: true })).not.toHaveProperty('payer')
+    const saving = orderBody({ ...base, payerName: 'Ada Lovelace', save: { kind: 'card', description: 'Monthly' } })
+    expect(saving.payment_source?.card).toMatchObject({ name: 'Ada Lovelace', attributes: { vault: { store_in_vault: 'ON_SUCCESS' } } })
+    expect(saving).not.toHaveProperty('payer')
+    expect(JSON.stringify(orderBody({ ...base, payerName: 'Ada Lovelace', save: { kind: 'paypal', description: 'Monthly' } }))).not.toContain('Ada')
+    expect(JSON.stringify(orderBody({ ...base, payerName: 'Ada Lovelace' }))).not.toContain('Ada')
+    const setup = { merchantCustomerId: 'market.user.u1', description: 'd', returnUrl: 'https://r', cancelUrl: 'https://c', payerName: 'Ada Lovelace' }
+    expect(setupTokenBody({ ...setup, kind: 'card' }).payment_source.card).toMatchObject({ name: 'Ada Lovelace', verification_method: 'SCA_WHEN_REQUIRED' })
+    expect(JSON.stringify(setupTokenBody({ ...setup, kind: 'paypal' }))).not.toContain('Ada')
   })
 
   test('the buyer goes to the payer-action link of a real sandbox order', async () => {

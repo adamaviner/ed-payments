@@ -10,7 +10,15 @@ import { useStripeSetupReturn } from './stripeSetupReturn.js'
 import type { OnPagePayment } from '../client/index.js'
 
 type StripeError = { message: string; type?: string; payment_intent?: { id: string; status: string } }
-type Made = { key: string; options: Record<string, unknown>; element: Record<string, unknown> | null; updates: unknown[]; handlers: Record<string, (e: unknown) => void>; destroyed: boolean }
+type Made = {
+  key: string
+  options: Record<string, unknown>
+  element: Record<string, unknown> | null
+  updates: unknown[]
+  elementUpdates: unknown[]
+  handlers: Record<string, (e: unknown) => void>
+  destroyed: boolean
+}
 type Win = Window & { Stripe?: unknown }
 
 let made: Made[]
@@ -75,7 +83,7 @@ beforeEach(() => {
   retrieveSetupIntent.mockReset()
   ;(window as Win).Stripe = (key: string) => ({
     elements: (options: Record<string, unknown>) => {
-      const m: Made = { key, options, element: null, updates: [], handlers: {}, destroyed: false }
+      const m: Made = { key, options, element: null, updates: [], elementUpdates: [], handlers: {}, destroyed: false }
       made.push(m)
       return {
         create: (_type: string, o: Record<string, unknown>) => {
@@ -85,6 +93,7 @@ beforeEach(() => {
               m.handlers[event] = handler
             },
             mount: () => setTimeout(() => act(() => m.handlers.ready?.({}))),
+            update: (u: unknown) => void m.elementUpdates.push(u),
             destroy: () => {
               m.destroyed = true
             },
@@ -147,6 +156,28 @@ test('saving: the form shows with no SetupIntent, card first, in the deferred-in
   expect(made[0].element).toEqual({ paymentMethodOrder: ['card', 'us_bank_account'] })
   expect(createSetupIntent).not.toHaveBeenCalled()
   expect(confirmSetup).not.toHaveBeenCalled()
+})
+
+test('saving: with the payer given, Stripe doesn’t ask their name and email again (Link’s email filled in), and they go on the method saved', async () => {
+  const onSaved = vi.fn(() => Promise.resolve())
+  render(
+    <StripeSaveMethod
+      publishableKey="pk_test_1"
+      payer={{ name: 'Ada Lovelace', email: 'ada@example.org' }}
+      createSetupIntent={() => Promise.resolve('seti_1_secret_x')}
+      onSaved={onSaved}
+      submitLabel="Place bid"
+    />,
+  )
+  const button = await ready('Place bid')
+  expect(made[0].element).toEqual({
+    paymentMethodOrder: ['card', 'us_bank_account'],
+    fields: { billingDetails: { name: 'never', email: 'never' } },
+    defaultValues: { billingDetails: { name: 'Ada Lovelace', email: 'ada@example.org' } },
+  })
+  await press(button)
+  expect(confirmSetup.mock.calls[0][0].confirmParams).toEqual({ return_url: window.location.href, payment_method_data: { billing_details: { name: 'Ada Lovelace', email: 'ada@example.org' } } })
+  expect(onSaved).toHaveBeenCalledWith('pm_1')
 })
 
 test('saving: fields Stripe finds incomplete are said, and no SetupIntent is made', async () => {
@@ -251,6 +282,25 @@ test('retry: the form shows for the amount with no PaymentIntent; Pay checks the
   expect(button.hasAttribute('disabled')).toBe(true)
 })
 
+test('retry: with the payer given, Stripe doesn’t ask their name and email again, and they go on the method that pays', async () => {
+  const onPaid = vi.fn()
+  render(
+    <StripeRetryPayment
+      publishableKey="pk_test_1"
+      amountCents={500}
+      payer={{ name: 'Ada Lovelace', email: 'ada@example.org' }}
+      createPayment={() => Promise.resolve('pi_1_secret_x')}
+      onPaid={onPaid}
+      submitLabel="Pay"
+    />,
+  )
+  const button = await ready('Pay')
+  expect(made[0].element).toMatchObject({ fields: { billingDetails: { name: 'never', email: 'never' } }, defaultValues: { billingDetails: { name: 'Ada Lovelace', email: 'ada@example.org' } } })
+  await press(button)
+  expect(confirmPayment.mock.calls[0][0].confirmParams).toEqual({ return_url: window.location.href, payment_method_data: { billing_details: { name: 'Ada Lovelace', email: 'ada@example.org' } } })
+  expect(onPaid).toHaveBeenCalledWith('succeeded')
+})
+
 test('retry: a bank payment on its way is reported as processing; a decline is said and can be tried again', async () => {
   const onPaid = vi.fn()
   confirmPayment.mockResolvedValueOnce({ error: { type: 'card_error', message: 'Your card was declined.' } }).mockResolvedValueOnce({ paymentIntent: { status: 'processing' } })
@@ -279,9 +329,23 @@ test('on-page: the form shows for the amount with nothing started, the payer’s
   expect(made).toHaveLength(1)
   expect(made[0].options).toEqual(onPagePaymentElementsOptions(2_500, {}, night))
   expect(made[0].options).not.toHaveProperty('setupFutureUsage')
-  expect(made[0].element).toEqual({ paymentMethodOrder: ['card', 'us_bank_account'], fields: { billingDetails: { name: 'never', email: 'never' } } })
+  expect(made[0].element).toEqual({
+    paymentMethodOrder: ['card', 'us_bank_account'],
+    fields: { billingDetails: { name: 'never', email: 'never' } },
+    defaultValues: { billingDetails: { name: 'Ada Lovelace', email: 'ada@example.org' } },
+  })
   expect(start).not.toHaveBeenCalled()
   expect(confirmPayment).not.toHaveBeenCalled()
+})
+
+test('on-page: a new name or email for the payer goes into Link’s and Stripe’s defaults in place, keeping what the payer typed', async () => {
+  const props = { publishableKey: 'pk_test_1', amountCents: 2_500, start: () => Promise.resolve(stripeOnPage(1)), submitLabel: 'Give $25' }
+  const { rerender } = render(<StripeOnPagePayment {...props} payer={{ name: 'Ada Lovelace', email: 'ada@example.org' }} />)
+  await ready('Give $25')
+  rerender(<StripeOnPagePayment {...props} payer={{ name: 'Ada Lovelace', email: 'ada@example.org' }} />)
+  rerender(<StripeOnPagePayment {...props} payer={{ name: 'Ada King', email: 'ada@example.com' }} />)
+  expect(made).toHaveLength(1)
+  expect(made[0].elementUpdates).toEqual([{ defaultValues: { billingDetails: { name: 'Ada King', email: 'ada@example.com' } } }])
 })
 
 test('on-page: a schedule’s first payment saves the method; a new amount is shown in place, keeping what the payer typed', async () => {

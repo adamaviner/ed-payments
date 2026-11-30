@@ -40,13 +40,18 @@ export interface ElementOptions {
   paymentMethodOrder: string[]
   fields?: { billingDetails: { name: 'never'; email: 'never' } }
 }
+/** What the Payment Element starts with (https://docs.stripe.com/js/elements_object/create_payment_element): Link's email box reads the email. */
+export interface DefaultValues {
+  billingDetails: { name: string; email: string }
+}
 export interface PaymentElement {
   mount(el: HTMLElement): void
+  update(o: { defaultValues: DefaultValues }): void
   destroy(): void
   on(event: 'ready' | 'change' | 'loaderror', handler: (e: { error?: StripeError }) => void): void
 }
 export interface Elements {
-  create(type: 'payment', o: ElementOptions): PaymentElement
+  create(type: 'payment', o: ElementOptions & { defaultValues?: DefaultValues }): PaymentElement
   submit(): Promise<{ error?: StripeError }>
   /** Since Stripe.js dahlia, a Promise settled once every element has the change. */
   update(o: { appearance?: StripeAppearance; amount?: number } | InPlace): void | Promise<unknown>
@@ -104,6 +109,14 @@ export function onPagePaymentElementsOptions(amountCents: number, o: { saveForLa
 
 /** Card first, then the bank account (SAVED_METHOD_TYPES is in that order). */
 export const ELEMENT_OPTIONS: ElementOptions = { paymentMethodOrder: [...SAVED_METHOD_TYPES] }
+
+/** With the payer given by the app: Stripe's fields don't ask their name and email again. */
+export const PAYER_FIELDS: ElementOptions = { ...ELEMENT_OPTIONS, fields: { billingDetails: { name: 'never', email: 'never' } } }
+
+export const defaultValuesFor = (payer: Payer): DefaultValues => ({ billingDetails: { name: payer.name, email: payer.email } })
+
+/** The payer's name and email on the payment method at the confirm, as Stripe needs them once its fields don't ask (a bank account's name, say). */
+export const billingFor = (payer: Payer | undefined) => (payer ? { payment_method_data: { billing_details: { name: payer.name, email: payer.email } } } : {})
 
 export type Form = { stripe: StripeJs; elements: Elements }
 

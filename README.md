@@ -11,7 +11,7 @@ disputes and reconciliation. An app prices things, keeps its own records and dec
 means for them, in callbacks. It never calls Stripe or PayPal itself. The rules an app (and a
 coding agent working in it) follows are in [`AGENTS.md`](AGENTS.md), shipped in the package.
 
-**Status:** v0.11.0: payments in USD, one-off and monthly (schedules): hosted, embedded and on-page checkouts (Stripe Checkout or Payment Element, PayPal), saved
+**Status:** v0.11.1: payments in USD, one-off and monthly (schedules): hosted, embedded and on-page checkouts (Stripe Checkout or Payment Element, PayPal), saved
 methods charged off-session (Stripe cards and bank accounts, PayPal-vaulted cards and PayPal accounts), on-session retries. Not here: subscriptions, order models, emails.
 The plans it was built from are ed-schedule's `payments_library_plan.md` (v0.1) and the v0.2 plan
 ("own all payment paths, bids included").
@@ -20,7 +20,7 @@ The plans it was built from are ed-schedule's `payments_library_plan.md` (v0.1) 
 
 The example app (`example/convex`) is a complete host; these are its files.
 
-**1. Install and mount.** `npm install github:adamaviner/ed-payments#v0.11.0` (pnpm: `pnpm add ...`).
+**1. Install and mount.** `npm install github:adamaviner/ed-payments#v0.11.1` (pnpm: `pnpm add ...`).
 
 ```ts
 // convex/convex.config.ts
@@ -199,6 +199,7 @@ merely opening forms use up a payer's tries.
   onSaved={(paymentMethodId) => placeBid({ itemId, amountCents, paymentMethodId })} // checks it with verifyMethodOwner
   submitLabel="Place bid"
   note="You’re only charged if you win."
+  payer={{ name, email }} // optional: the same payer as setupPaymentMethod's, so Stripe doesn't ask again
   appearance={theme?.stripe} // const theme = usePageTheme(COLORS), below
 />
 <StripeRetryPayment
@@ -223,6 +224,8 @@ merely opening forms use up a payer's tries.
   can be pressed again. When `onSaved` throws after Stripe saved the method (a bid too low, say), the
   next press calls `onSaved` again with the same method rather than saving another, unless the payer
   changed the fields.
+- **`payer`** (optional, `{ name, email }`, both forms) works as on `StripeOnPagePayment`: Stripe's name and email
+  fields are left out, Link's email box has the email, and both go on the method at the confirm.
 - **`appearance`** is Stripe's Appearance API; the frames can't see the page's CSS, so pass literal
   colors, dark ones on a dark page. A new one restyles the form in place, keeping what was typed.
   Rather than copying the palette by hand, read it from the page with `usePageTheme` (below).
@@ -339,7 +342,7 @@ const start = async () => {
   appearance={theme?.stripe}
 />
 {
-  theme && <PaypalOnPagePayment clientId={PAYPAL_CLIENT_ID} start={start} completeReturn={api.payments.completeReturn} submitLabel="Give $25" style={theme.paypal} />
+  theme && <PaypalOnPagePayment clientId={PAYPAL_CLIENT_ID} payer={{ name, email }} start={start} completeReturn={api.payments.completeReturn} submitLabel="Give $25" style={theme.paypal} />
 }
 ```
 
@@ -348,8 +351,14 @@ const start = async () => {
   when saving, as the library's PaymentIntent is made. A new `methods`, `saveForLater`, `amountCents` or `appearance`
   changes the form in place (`elements.update`), keeping what the payer typed; giving or taking away `payer` mounts it again (a new name or email doesn't). The form waits for an amount Stripe takes (whole cents
   above zero) before it shows, and keeps the last one, with its button off, while the app's amount isn't one.
-- **`payer`** hides Stripe's own name and email fields and puts them on the payment method at the confirm (a bank
-  account needs both). Without it Stripe asks for what a method needs.
+- **`payer`** hides Stripe's own name and email fields, fills them in as the Payment Element's `defaultValues` (so
+  Link's "Secure, fast checkout with Link" box has the email, as Stripe recommends) and puts them on the payment method
+  at the confirm (a bank account needs both). A new name or email is filled in in place. Without it Stripe asks for what
+  a method needs. On `PaypalOnPagePayment` (and `PaypalCardPayment`, `PaypalCardFields`) a `payer` with a name leaves
+  out PayPal's name field: PayPal's Card Fields can't be filled in (their fields take only `placeholder`, `style` and
+  `inputEvents`), so the library puts the name of the payer the app's `start` (or `setupPaypalMethod`) passed on the
+  order (`payer.name`, or the card's `name` on an order or setup token that saves a card), and PayPal puts it on the
+  card. Pass the same payer to the component and the server. `OnPagePayment`'s `payer` goes to all of them.
 - **PayPal's `clientId`** is a prop, since the fields load before anything is started; it is public and the same
   for every order. Use `quote` (or `cardProcessorFor(amount, { coverFee })`, the same answer) to pick which component
   shows a card. A new `style` draws PayPal's fields again, clearing a half-typed card; render them once `theme` is defined.
@@ -428,7 +437,8 @@ and retrying a charge go through `authorize.admin` alone.
 
 **Paying a schedule's first payment by card at PayPal: `<PaypalCardPayment payment={embedded}
 completeReturn={api.payments.completeReturn} submitLabel="Give $25 monthly" />`.** It uses PayPal's
-Card Fields, loaded under their own namespace, styled like `PaypalCardFields` (`style` for the frames' colors). It
+Card Fields, loaded under their own namespace, styled like `PaypalCardFields` (`style` for the frames' colors; `payer`
+leaves out the name field, as on `PaypalOnPagePayment`). It
 captures through `completeReturn`, then goes to `returnUrl`. Only a declined card is said under the fields: once
 the capture has started, anything else (an error, no answer) also goes to `returnUrl`, whose page asks the server
 how it stands, because a capture whose answer was lost may have taken the money.
@@ -739,6 +749,12 @@ MERCHANT`). `savePaypalMethod` turns the approved token into a payment token and
   payment made in it with Stripe's test bank, returning to the thank-you page and recorded as an
   order; PayPal's buttons rendered (PayPal and "Debit or Credit Card" only). **Not yet:** a payment
   through PayPal's buttons (PayPal blocks automated browsers; needs a person with a sandbox buyer).
+- **The payer's name for Card Fields without their name field** (PayPal sandbox, 2026-11-30): an order for the page's
+  buttons with `payer.name`, an order with only the card's `name` in `payment_source` and a card-saving order with it all
+  took a card confirmed with no name and were captured with the payer's name on the card; a card setup token keeps the
+  `name` it is made with. `npm run test:sandbox` checks it through the library: an on-page order paid with no name typed
+  has the payer's, and one paid with a name typed keeps the typed one.
+  **Not checked:** PayPal's vault keeping the setup token's name once Card Fields add the card in a browser.
 - **Local Convex backend:** the example app pushes and its generated functions run; a deployment with
   `PAYMENTS_MODE=live` and a test Stripe key is refused at push with the reason.
 - **Only against the fakes** (no browser in the loop, or no permission): a completed Stripe Checkout

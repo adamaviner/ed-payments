@@ -71,6 +71,22 @@ library must be recorded once before it is charged; host tests need a PayPal web
   `submitLabel` is any `ReactNode`.
 - **`PaypalSaveButton`** calls `onSaved` once at a time, and once it succeeded a press starts nothing more.
 
+## v0.11.1
+
+Nothing to migrate; the payer's details are filled in where the app already has them:
+
+- **`StripeOnPagePayment` / `OnPagePayment` with `payer`:** the Payment Element gets the payer as `defaultValues`, so
+  Link's email box is filled in (Stripe's name and email fields stay hidden, as before). A new name or email is
+  filled in in place.
+- **`StripeSaveMethod` and `StripeRetryPayment` take an optional `payer?: { name, email }`**, as `StripeOnPagePayment`
+  does: Stripe's name and email fields hidden, Link's email filled in, both on the method at the confirm. `OnPagePayment`'s
+  `payer` now reaches its retry mode's Stripe form too (it moved from the new-payment props to the shared ones).
+- **`PaypalOnPagePayment`, `PaypalCardPayment` and `PaypalCardFields` take an optional `payer`**: with a name, PayPal's
+  card fields show no name field, since PayPal's fields can't be filled in. The server puts the payer's name on PayPal
+  orders for the page (`payer.name`, which PayPal puts on a card that comes without one), on orders that save a card and
+  on card setup tokens (the card's `name`); a name typed into the field still wins. Orders paid on PayPal's own page are
+  unchanged. Pass the component the same payer as the server's start or `setupPaypalMethod`.
+
 ## v0.11.0
 
 - **One payment per thing (`ref` and `purpose`):** `start` and `startScheduleCheckout` without `replaces` now refuse a

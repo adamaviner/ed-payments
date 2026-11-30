@@ -100,6 +100,11 @@ interface Shared {
   paypalStyle?: PaypalFieldStyle
   /** PayPal's button style (https://developer.paypal.com/sdk/js/reference/#style), over a gold rectangle. */
   paypalButtonStyle?: Record<string, string | number>
+  /**
+   * The payer's name and email from the app's form (the same payer its start passes), not asked again: Stripe's fields
+   * leave them out and Link's email box has the email; PayPal's card fields leave out the name, which the library puts on the order.
+   */
+  payer?: Payer
   classNames?: OnPagePaymentClassNames
 }
 
@@ -116,8 +121,6 @@ export interface NewOnPagePaymentProps extends Shared {
   quoteInputs: QuoteInputsRef
   /** A schedule's first payment: the method is saved for the next ones. Switching keeps a typed Stripe card. */
   saveForLater?: boolean
-  /** The payer's name and email from the app's form, not asked again. */
-  payer?: Payer
   /**
    * The app's action around payments.startOnPage, priced on the server with payments.quote for this method, passing the
    * processor and total the page showed as `shown`. Called only at a press, with the checkout the last press started as replaces.
@@ -343,6 +346,7 @@ function NewPanel({
         note={tab.note}
         navigate={p.navigate}
         disabled={p.disabled}
+        payer={p.payer}
         style={p.paypalStyle}
         onLoad={onLoad}
         onBusy={onBusy}
@@ -402,6 +406,7 @@ function RetryPanel({ p, tab, label, onLoad, onBusy }: { p: RetryOnPagePaymentPr
       submitLabel={label}
       note={tab.note}
       disabled={p.disabled}
+      payer={p.payer}
       appearance={p.appearance}
       returnUrl={p.retry.returnUrl}
       onLoad={onLoad}
