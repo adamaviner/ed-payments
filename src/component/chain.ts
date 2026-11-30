@@ -29,14 +29,23 @@ export async function paidForRef(ctx: QueryCtx, t: Thing, except?: Id<'checkouts
 }
 
 /**
- * A schedule's paid first payment pays for the thing until the schedule is cancelled, which is for good: then the payer may
- * start the thing again (rejoin). A lapsed one still counts, as it can start again (resume, a new method, a bank charge that
- * bounced late), and so does a first payment still on its way, which settles even when its schedule was cancelled.
+ * A schedule's paid first payment pays for the thing until the schedule is cancelled or lapses: then the payer may start
+ * the thing again (rejoin). A first payment still on its way counts, as it settles even when its schedule ended. A lapsed
+ * schedule can start again (resume, a new method) only while nothing else has the thing (takenFromLapsed).
  */
 async function scheduleEnded(ctx: QueryCtx, x: Doc<'checkouts'>): Promise<boolean> {
   if (!x.scheduleId) return false
   const s = await ctx.db.get(x.scheduleId)
-  return !s || s.status === 'cancelled'
+  return !s || s.status === 'cancelled' || s.status === 'lapsed'
+}
+
+/** Why a lapsed schedule can't start again: since it lapsed, another schedule or a started payment has the thing. */
+export const TAKEN_FROM_LAPSED = 'This is paid another way now (a new schedule or payment), so this schedule can’t start again.'
+
+/** Whether another live schedule, or a started payment paid or on its way, has the thing of lapsed schedule s. */
+export async function takenFromLapsed(ctx: QueryCtx, s: Doc<'schedules'>): Promise<boolean> {
+  const live = await scheduleForThing(ctx, s)
+  return (!!live && live._id !== s._id) || (await paidForRef(ctx, s)) !== null
 }
 
 /** The newest started checkout for the thing still open (other than `except`, the one a press is replacing). */

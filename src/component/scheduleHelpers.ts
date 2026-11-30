@@ -53,12 +53,12 @@ export async function changed(ctx: MutationCtx, before: Doc<'schedules'>, change
 }
 
 /**
- * The thing's schedule (an app's ref and purpose) that pays it: one running, paused, past due or lapsed (a lapsed one can
- * start again). Not a cancelled one, nor one starting: a starting schedule's first payment is a checkout, which counts as one.
+ * The thing's schedule (an app's ref and purpose) that pays it: one running, paused or past due. Not a cancelled or lapsed
+ * one (the thing is free again), nor one starting: a starting schedule's first payment is a checkout, which counts as one.
  */
 export async function scheduleForThing(ctx: QueryCtx, t: { app: string; ref: { type: string; id: string }; purpose: string }): Promise<Doc<'schedules'> | null> {
   const rows = ctx.db.query('schedules').withIndex('by_ref', (q) => q.eq('ref.type', t.ref.type).eq('ref.id', t.ref.id))
-  for await (const s of rows) if (s.app === t.app && s.purpose === t.purpose && s.status !== 'cancelled' && s.status !== 'starting') return s
+  for await (const s of rows) if (s.app === t.app && s.purpose === t.purpose && s.status !== 'cancelled' && s.status !== 'lapsed' && s.status !== 'starting') return s
   return null
 }
 

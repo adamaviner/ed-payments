@@ -952,6 +952,10 @@ the webhooks registered on the live deployment:
 
 ### Unreleased
 
+- **Lapsed schedules free the thing:** a lapsed schedule (and its paid first payment) no longer refuses a new start or
+  `startSchedule` for the same ref and purpose, as a cancelled one doesn't. Resuming it, or giving it a new method, is
+  refused once another schedule or payment has the thing. `startSchedule` on a saved method is now refused for a thing a
+  one-off paid ("This is already paid.") or while a checkout for it is open.
 - **Payer-facing errors** (React): the payment components show a payer only a `ConvexError`'s words (its string, or its
   data's `message`); any other error shows the component's own sentence and goes to `console.warn`. In production Convex
   hides a plain `Error`'s message anyway, so a refusal the payer should read (in `start`, `onSaved`, `createSetupToken`)

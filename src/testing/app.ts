@@ -349,11 +349,18 @@ export const defined = app.defineModules({
   /** Monthly gifts, the way ed-schedule's donations use schedules. */
   monthly: {
     start: app.mutation({
-      args: { donor: v.string(), paymentMethodId: v.string(), amountCents: v.optional(v.number()), firstChargeAt: v.optional(v.number()), anchorDay: v.optional(v.number()) },
+      args: {
+        donor: v.string(),
+        paymentMethodId: v.string(),
+        amountCents: v.optional(v.number()),
+        firstChargeAt: v.optional(v.number()),
+        anchorDay: v.optional(v.number()),
+        gift: v.optional(v.string()),
+      },
       handler: async (ctx, a): Promise<{ scheduleId: string; checkoutId: string | null }> =>
         await payments.startSchedule(ctx, {
           owner: { type: 'donor', id: a.donor },
-          ref: { type: 'monthly', id: `m-${a.donor}` },
+          ref: a.gift ? { type: 'gift', id: a.gift } : { type: 'monthly', id: `m-${a.donor}` },
           purpose: 'donation',
           description: 'Monthly gift',
           payer: { email: `${a.donor}@example.org` },

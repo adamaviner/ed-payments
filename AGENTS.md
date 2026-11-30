@@ -22,7 +22,7 @@ The README has the API and the "Adopt in 5 steps" set-up.
    which run inside the library's transaction: write your rows there, and return `{ refuse }` from
    `paid` (or throw) when the sale can't happen, so the money is owed back.
    **One payment per thing:** a `ref` with its `purpose` is one thing, paid once. `start` and `startScheduleCheckout`
-   refuse a thing already paid or on its way ("This is already paid."; a schedule's paid first payment stops counting once that schedule is cancelled, so a member can rejoin under the same ref) and take its open checkout as `replaces`, so two
+   refuse a thing already paid or on its way ("This is already paid."; a schedule's paid first payment stops counting once that schedule is cancelled or lapses, so a member can rejoin under the same ref) and take its open checkout as `replaces`, so two
    tabs or a reload can't pay twice. Give each order, registration or gift its own ref, never one that many payments
    share (an offering sold more than once); to pay in parts, name the part in `purpose` (`rentalDeposit` /
    `rentalFinal` on one ref) or use a ref per part. Still refuse in `paid` what your records say is paid: that is the backstop.
@@ -79,8 +79,9 @@ The README has the API and the "Adopt in 5 steps" set-up.
     lapsed; hard declines at once) and processor-side removal. **One live schedule per thing** (your `ref` and
     `purpose`): `startSchedule` again returns the schedule already there when every field matches (a double
     submit charges once) and refuses otherwise ("This already has a schedule."); `start` and `startScheduleCheckout`
-    for a thing with a schedule are refused as paid. A lapsed schedule counts (it can be resumed); a cancelled one
-    doesn't. A second schedule on one ref needs its own purpose. The processor for a new card is yours to
+    for a thing with a schedule are refused as paid, and `startSchedule` is refused for a thing a one-off paid ("This is
+    already paid.") or while a checkout for it is open. A lapsed or cancelled schedule frees the thing (a new start or
+    schedule may take it); a lapsed one can be resumed only while nothing else has. A second schedule on one ref needs its own purpose. The processor for a new card is yours to
     choose (`quote` on the monthly amount) and pass in. Record a period in `scheduleCharged`, send
     the failed-charge email from `scheduleFailed` on `attempt === 1` (and staff on `final`), and confirmations
     from `scheduleChanged`. Changes go through `updateSchedule` / `pauseSchedule` / `resumeSchedule` /

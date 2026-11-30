@@ -14,6 +14,7 @@ import { scheduleView, LIVE, viewSchedule } from './scheduleView.js'
 import { DAY, HOUR, scheduleIssueKey, MAX_AHEAD_MS, VAULT_WAIT_MS, VAULT_CHECK_MS, load, type ScheduleChange, changed, unpaidFrom, restartAt, scheduleForThing } from './scheduleHelpers.js'
 import { sameValue } from '../core/values.js'
 import { failPeriod } from './schedulePeriods.js'
+import { TAKEN_FROM_LAPSED, openForRef, paidForRef, takenFromLapsed } from './chain.js'
 import { paypalSaved, takesFirstMethod, keepPaypalMethod, attach } from './scheduleMethod.js'
 
 // ── Making and reading ─────────────────────────────────────────────────────────────────────────
@@ -51,6 +52,13 @@ export const create = mutation({
     if (live) {
       if (!sameSchedule(live, a)) throw new ConvexError('This already has a schedule. Change or cancel that one instead.')
       return { id: live._id, created: false, lastCheckoutId: live.lastCheckoutId ?? null }
+    }
+    // One payment per thing, as createForRef decides it: a started payment paid or on its way refuses; an open one isn't
+    // joined (a schedule on a saved method charges off-session, not on that page), so it refuses too.
+    if (a.paymentMethodId) {
+      const paid = await paidForRef(ctx, a)
+      if (paid) throw new ConvexError(paid === 'paid' ? 'This is already paid.' : 'A payment for this is already on its way.')
+      if (await openForRef(ctx, a)) throw new ConvexError('A payment for this is already open on another page. Finish it there, or close it first.')
     }
     const at = Math.max(firstChargeAt, now)
     const id = await ctx.db.insert('schedules', {
@@ -460,6 +468,7 @@ export const update = mutation({
       if (a.method) patch.method = a.method
       changes.push('method')
       if (s.status === 'past_due') Object.assign(patch, { status: 'active', nextChargeAt: now, failures: 0, firstFailedAt: undefined })
+      if (s.status === 'lapsed' && (await takenFromLapsed(ctx, s))) throw new ConvexError(TAKEN_FROM_LAPSED)
       if (s.status === 'lapsed') Object.assign(patch, { status: 'active', failures: 0, firstFailedAt: undefined, endReason: undefined, endedAt: undefined, periodAttempts: 0, ...restartAt(s, now) })
     }
     await ctx.db.patch(s._id, patch)
@@ -490,6 +499,7 @@ export const resume = mutation({
   handler: async (ctx, { id, app, by, now, at }) => {
     const s = await owned(ctx, id, app)
     if (s.status !== 'paused' && s.status !== 'lapsed') throw new ConvexError(`A ${s.status} schedule can’t be resumed.`)
+    if (s.status === 'lapsed' && (await takenFromLapsed(ctx, s))) throw new ConvexError(TAKEN_FROM_LAPSED)
     if (at !== undefined && at > now + MAX_AHEAD_MS) throw new ConvexError('A schedule can’t start more than two years ahead.')
     await ctx.db.patch(s._id, {
       status: 'active',

@@ -48,11 +48,12 @@ the v0.2 plan ("own all payment paths, bids included").
 
 ## Money invariants (tests must cover any change to them)
 
-- One payment per thing (an app's ref and purpose): a start (start, startScheduleCheckout, any ui) without replaces refuses a thing paid (not refunded in full) or on its way (a schedule's paid first payment stops counting once that schedule is cancelled: scheduleEnded), and takes its open checkout as replaces, decided in the transaction that would make the new one (checkouts.createForRef). Off-session charges and retries keep their own keys and don't count. Paying in parts is a purpose per part or a ref per part.
+- One payment per thing (an app's ref and purpose): a start (start, startScheduleCheckout, any ui) without replaces refuses a thing paid (not refunded in full) or on its way (a schedule's paid first payment stops counting once that schedule is cancelled or lapsed: scheduleEnded), and takes its open checkout as replaces, decided in the transaction that would make the new one (checkouts.createForRef). Off-session charges and retries keep their own keys and don't count. Paying in parts is a purpose per part or a ref per part.
 - A second payment for the same retry chain, the same schedule period OR the same chain of presses (replaces) settles as refund_needed. In a chain of presses the first payment to settle is the one paid, even on a replaced checkout, and the others are closed. The app's onPaid refusing a second payment is the backstop.
 - One live schedule per thing (app, ref, purpose): `startSchedule` again returns the thing's schedule when every field matches
-  and refuses otherwise; `start` and `startScheduleCheckout` count a schedule for the thing as paid. A lapsed one counts (it can
-  start again); a cancelled one doesn't.
+  and refuses otherwise; `start` and `startScheduleCheckout` count a schedule for the thing as paid, and `startSchedule` refuses a thing a
+  started payment paid (or is paying) or has open (`schedules.create`). A lapsed or cancelled one doesn't count; a lapsed one
+  starts again (resume, a new method) only while nothing else has the thing (`takenFromLapsed` in `chain.ts`).
 - A schedule's retries are the plain retry days after the period's first failure, for every decline kind: each later than the
   one before, and never sooner than an hour from now (`failPeriod`), so a period is never charged twice within the hour.
 - A row the worker can't act on (a throw before a checkout exists, a processor 404) leaves the scanned range: pushed back with

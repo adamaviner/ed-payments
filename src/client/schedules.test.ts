@@ -47,7 +47,7 @@ function setup() {
     await t.action(internal.paymentsWorker.schedules, {})
     await settle()
   }
-  const start = async (pm: string, o: { amountCents?: number; firstChargeAt?: number; anchorDay?: number } = {}) => {
+  const start = async (pm: string, o: { amountCents?: number; firstChargeAt?: number; anchorDay?: number; gift?: string } = {}) => {
     const r = await t.mutation(api.monthly.start, { donor: 'd1', paymentMethodId: pm, ...o })
     await settle()
     return r
@@ -322,13 +322,40 @@ describe('a schedule on a saved method', () => {
     expect(charges()).toHaveLength(2)
   })
 
-  test('one live schedule per thing: a lapsed schedule still counts, as it can start again', async () => {
-    const { saved, start, runAt } = setup()
+  test('one live schedule per thing: a lapsed schedule frees the thing, and can’t start again once another schedule has it', async () => {
+    const { t, saved, start, runAt, schedule } = setup()
     const pm = await saved()
-    await start(pm)
+    const first = await start(pm)
     stripe.setBehaviour(pm, 'lost')
     await runAt('2030-02-01T15:05:00Z')
-    await expect(start(pm, { amountCents: 3000 })).rejects.toThrow('This already has a schedule.')
+    expect(await schedule(first.scheduleId)).toMatchObject({ status: 'lapsed' })
+    const other = await saved()
+    const again = await start(other, { amountCents: 3000 })
+    expect(again.scheduleId).not.toBe(first.scheduleId)
+    await expect(t.mutation(api.monthly.resume, { scheduleId: first.scheduleId })).rejects.toThrow('This is paid another way now (a new schedule or payment), so this schedule can’t start again.')
+    await expect(t.mutation(api.monthly.update, { scheduleId: first.scheduleId, paymentMethodId: other })).rejects.toThrow(
+      'This is paid another way now (a new schedule or payment), so this schedule can’t start again.',
+    )
+    expect(await schedule(first.scheduleId)).toMatchObject({ status: 'lapsed' })
+  })
+
+  test('one payment per thing: startSchedule is refused while a first-payment checkout for the thing is open', async () => {
+    const { t, saved, start, charges } = setup()
+    const pm = await saved()
+    await t.action(api.monthly.startCheckout, { donor: 'd1', processor: 'stripe', method: 'card' })
+    await expect(start(pm)).rejects.toThrow('A payment for this is already open on another page. Finish it there, or close it first.')
+    expect(charges()).toHaveLength(0)
+  })
+
+  test('one payment per thing: startSchedule is refused for a thing a one-off already paid', async () => {
+    const { t, saved, start, status, charges } = setup()
+    const oneOff = await t.action(api.give.onPage, { processor: 'stripe', method: 'card', gift: 'g1' })
+    await t.fetch('/stripe/webhook', await stripe.confirm((await status(oneOff.checkoutId)).processorCheckoutId!))
+    expect((await status(oneOff.checkoutId)).status).toBe('paid')
+    const pm = await saved()
+    const before = charges().length
+    await expect(start(pm, { gift: 'g1' })).rejects.toThrow('This is already paid.')
+    expect(charges()).toHaveLength(before)
   })
 
   test('a bank debit that bounces after the schedule moved on takes it back to that period', async () => {
@@ -710,14 +737,14 @@ describe('startOnPage: one ref for the whole attempt, one-off or monthly', () =>
     expect((await status(first.checkoutId)).status).toBe('paid')
     expect(await press(t, { monthly: true })).toMatchObject({ reused: false })
   })
-  test('one payment per thing: a lapsed schedule can start again (resume, a new method), so its paid first payment still refuses a new start', async () => {
+  test('one payment per thing: a lapsed schedule frees the thing, so its paid first payment no longer refuses a new start', async () => {
     const { t, schedule, status, runAt } = setup()
     const first = await press(t, { monthly: true })
     await t.fetch('/stripe/webhook', await stripe.confirm((await status(first.checkoutId)).processorCheckoutId!))
     stripe.setBehaviour((await schedule(first.scheduleId!)).paymentMethodId!, 'lost')
     await runAt('2030-02-01T15:05:00Z')
     expect(await schedule(first.scheduleId!)).toMatchObject({ status: 'lapsed' })
-    await expect(press(t, { monthly: true })).rejects.toThrow('This is already paid.')
+    expect(await press(t, { monthly: true })).toMatchObject({ reused: false, scheduleId: expect.any(String) })
   })
 })
 
