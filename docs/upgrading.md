@@ -4,6 +4,32 @@ What changed in each release, and what an app that uses the library has to do ab
 
 ## Unreleased
 
+Breaking for hosts, in short: refusals the payer reads must be `ConvexError` / `refuse()`; a Stripe method saved outside the
+library must be recorded once before it is charged; host tests need a PayPal webhook id of only letters and digits.
+
+- **Saved Stripe methods must be the library's:** an off-session charge (a schedule's or `chargeSaved`) on a Stripe
+  method the library has no record of is refused (`METHOD_NOT_SAVED`), where before any `pm_` under the owner's
+  Customer was charged. A schedule then opens a `schedule_error` issue and is tried again daily, never charged. A method
+  attached outside the library (by hand, or before the library recorded methods) is recorded by calling `savedMethods` or
+  `verifyMethodOwner` once for its owner: do that for every owner with a live schedule or a saved method in use
+  **before deploying** the upgrade.
+- **One live schedule per thing** (`app`, `ref`, `purpose`): a repeat `startSchedule` on a saved method with every
+  field the same returns the live schedule (and its `lastCheckoutId`); anything different is refused ("This already has a
+  schedule."). Lapsed and
+  cancelled schedules don't count (below).
+- **Schedule retries:** a declined charge is retried on the plain retry days, each strictly later than the last and never
+  sooner than an hour from now; the insufficient-funds shift to the next payday is gone. A charge that couldn't be made at
+  all (a method no longer saved, a context that no longer fits) opens a `schedule_error` issue (a new issue kind) and is
+  tried again an hour later, then daily.
+- **Processing payments are read again every 6 hours** by the sweep, so a bank payment whose webhook was lost still
+  settles. Nothing to do; the component adds an index for it.
+- **`truncated`** is new on `ReconcileResult` and on the PayPal history result: true when PayPal's Transaction Search had
+  more than the library reads, so the comparison isn't complete. Show it where you show the result.
+- **Renamed:** `errorText` → `serverErrorText` (from `@earthdance/payments`) and `errorMessage` → `adminMessage`
+  (React). The old names stay until 2027-03-01.
+- **Removed from `Payments`:** the internal methods `begin`, `settleStripeSession`, `settlePaypalOrder`,
+  `saveForSchedule`, `capturePaypal`, `chargeOffSession`, `chargeTarget`, `charge`, `runSchedules` and `pushRefund`
+  (marked `@internal`; neither host called them). Use the generated functions and `worker()` as before.
 - **`refuse(message, data?)`** (from `@earthdance/payments`) throws a refusal the payment components show the payer:
   a `ConvexError` with the sentence (and `data`, such as `{ code }`, beside it as `message`). Use it in `start`,
   `onSaved` and setup-token actions instead of building the `ConvexError` yourself.
