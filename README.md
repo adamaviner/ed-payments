@@ -952,6 +952,9 @@ the webhooks registered on the live deployment:
 
 ### Unreleased
 
+- **Reconcile and bank payments:** a Stripe bank payment that failed no longer reads as processing on both sides (a
+  complete, unpaid session's PaymentIntent is read): processing here but failed at Stripe, or failed here but on its way
+  there, is `status_differs`. The same for a PayPal capture that is PENDING on one side and declined on the other.
 - **Giving up a PayPal charge anyway:** `adminApi().giveUpCharge` refuses with code `search_incomplete` when PayPal's
   Transaction Search can't rule the charge out (not enabled, too many payments, older than 31 days); `force: true` (the
   admin looked in PayPal) gives up anyway, the reason recorded naming them. `PaymentsAdminPage` offers "Give up anyway" then.

@@ -1383,6 +1383,51 @@ describe('reconcile', () => {
     expect(open.page.map((i) => i.kind)).toEqual(['amount_differs'])
   })
 
+  test('Stripe: a bank payment that failed (its webhook lost) is status_differs, not processing on both sides; and the other way round', async () => {
+    const { t, post, status, issues, stripeCheckout } = setup()
+    const a = await stripeCheckout({ method: 'ach' })
+    await post('/stripe/webhook', await stripe.pay(a.sessionId))
+    expect((await status(a.checkoutId)).status).toBe('processing')
+    const lost = await stripe.settleBank(a.sessionId, false)
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null).map((i) => i.detail)).toEqual(['A bowl is processing here, but Stripe’s bank payment failed.'])
+    await post('/stripe/webhook', lost)
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null)).toEqual([])
+    const b = await stripeCheckout({ method: 'ach', refId: 'o2' })
+    await post('/stripe/webhook', await stripe.pay(b.sessionId))
+    await t.run(async (ctx) => await ctx.runMutation(app.components.payments.checkouts.settleFailed, { id: b.checkoutId, reason: 'test', now: Date.now() }))
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null).map((i) => i.detail)).toEqual(['Stripe has A bowl’s bank payment on its way; here it is failed.'])
+  })
+
+  test('Stripe, on the app’s page: a bank payment that failed (its webhook lost) is status_differs', async () => {
+    const { t, status, issues } = setup()
+    const started = await t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'ach' })
+    const pi = (await status(started.checkoutId)).processorCheckoutId!
+    await t.fetch('/stripe/webhook', await stripe.confirm(pi, 'bank'))
+    expect((await status(started.checkoutId)).status).toBe('processing')
+    await stripe.settleBank(pi, false)
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null).map((i) => i.detail)).toEqual(['A bowl is processing here, but Stripe’s bank payment failed.'])
+  })
+
+  test('PayPal: a pending capture declined at PayPal (its webhook lost) is status_differs; and the other way round', async () => {
+    const { t, post, status, issues, paypalCheckout } = setup()
+    pp.capturesCome('PENDING')
+    const a = await paypalCheckout()
+    await post('/paypal/webhook', pp.approve(a.orderId))
+    expect((await status(a.checkoutId)).status).toBe('processing')
+    pp.captureBecomes(a.orderId, 'DECLINED')
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null).map((i) => i.detail)).toEqual(['A bowl is processing here, but PayPal’s capture is DECLINED.'])
+    const b = await paypalCheckout({ refId: 'o2' })
+    await post('/paypal/webhook', pp.approve(b.orderId))
+    await t.run(async (ctx) => await ctx.runMutation(app.components.payments.checkouts.settleFailed, { id: b.checkoutId, reason: 'test', now: Date.now() }))
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect((await issues()).filter((i) => i.resolvedAt === null).map((i) => i.detail)).toContain('PayPal has A bowl’s payment on its way (capture PENDING); here it is failed.')
+  })
+
   test('PayPal: an order paid at PayPal but not here is status_differs', async () => {
     const { t, paypalCheckout } = setup()
     const a = await paypalCheckout()

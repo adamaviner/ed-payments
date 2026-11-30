@@ -97,14 +97,18 @@ async function stripeSide(p: Payments, ctx: RunActionCtx, since: number, ours: C
     out.checked++
     const c = ours.find((x) => x.processorCheckoutId === s.id) ?? (s.client_reference_id ? await ctx.runQuery(p.component.checkouts.get, { id: s.client_reference_id }) : null)
     if (c) seen.add(c.id)
-    const state = sessionState(s)
     const pi = paymentIntentId(s)
+    // A complete, unpaid session is a bank payment on its way, or one that failed: only its PaymentIntent tells which.
+    const state = sessionState(s) === 'processing' && pi ? bankOutcome(intentState(await stripe.retrievePaymentIntent(keys, pi, o))) : sessionState(s)
+    const bank = c ? bankDiffers(c, state) : null
     const found: Finding[] = []
     if (!c) {
       if (state === 'paid' || state === 'processing')
         found.push({ kind: 'missing_here', detail: `Stripe has a ${state} payment of ${dollars(s.amount_total)} (session ${s.id}) that isn’t recorded here.` })
     } else if (state === 'paid' && !isPaidHere(c)) {
       found.push({ kind: 'status_differs', detail: `Stripe says ${c.description} was paid; here it is ${c.status}.` })
+    } else if (bank) {
+      found.push(bank)
     } else if (isPaidHere(c) && state !== 'paid') {
       found.push({ kind: 'status_differs', detail: `${c.description} is ${c.status} here, but Stripe’s session is ${state}.` })
     } else if (isPaidHere(c) && c.paidCents !== s.amount_total) {
@@ -122,6 +126,16 @@ async function stripeSide(p: Payments, ctx: RunActionCtx, since: number, ours: C
   await stripeRefunds(p, ctx, sinceSec, out, sync)
 }
 
+/** A PaymentIntent behind a bank payment: paid, still on its way, or failed (a bounced debit goes back to waiting for a method). */
+const bankOutcome = (state: ReturnType<typeof intentState>) => (state === 'paid' || state === 'processing' ? state : 'failed')
+
+/** A bank payment on its way on one side and failed on the other. */
+function bankDiffers(c: Checkout, there: string): Finding | null {
+  if (c.status === 'processing' && there === 'failed') return { kind: 'status_differs', detail: `${c.description} is processing here, but Stripe’s bank payment failed.` }
+  if (c.status === 'failed' && there === 'processing') return { kind: 'status_differs', detail: `Stripe has ${c.description}’s bank payment on its way; here it is failed.` }
+  return null
+}
+
 /**
  * Saved-method charges and on-session payments: PaymentIntents tagged for this app that aren't a
  * hosted checkout's (those are compared through their sessions).
@@ -137,9 +151,11 @@ async function stripeIntents(p: Payments, ctx: RunActionCtx, sinceSec: number, o
     if (!c && state !== 'paid' && state !== 'processing') continue
     out.checked++
     if (c) seen.add(c.id)
+    const bank = c ? bankDiffers(c, bankOutcome(state)) : null
     const found: Finding[] = []
     if (!c) found.push({ kind: 'missing_here', detail: `Stripe has a ${state} payment of ${dollars(pi.amount)} (PaymentIntent ${pi.id}) that isn’t recorded here.` })
     else if (state === 'paid' && !isPaidHere(c)) found.push({ kind: 'status_differs', detail: `Stripe says ${c.description} was paid; here it is ${c.status}.` })
+    else if (bank) found.push(bank)
     else if (isPaidHere(c) && state !== 'paid') found.push({ kind: 'status_differs', detail: `${c.description} is ${c.status} here, but Stripe’s PaymentIntent is ${pi.status}.` })
     else if (isPaidHere(c) && c.paidCents !== pi.amount_received)
       found.push({ kind: 'amount_differs', detail: `${c.description}: Stripe took ${dollars(pi.amount_received)}, here ${dollars(c.paidCents)}.` })
@@ -231,6 +247,10 @@ function paypalFindings(c: Checkout, order: PaypalOrder | null, refunded: number
   const capture = orderCapture(order)
   const paidThere = !!capture && ['COMPLETED', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(capture.status)
   if (paidThere && !isPaidHere(c)) return [{ kind: 'status_differs', detail: `PayPal says ${c.description} was paid; here it is ${c.status}.` }]
+  // A pending capture (an eCheck, a review) is processing here: one PayPal declined since, or one pending that failed here, differs.
+  if (c.status === 'processing' && capture?.status !== 'PENDING' && !paidThere)
+    return [{ kind: 'status_differs', detail: `${c.description} is processing here, but PayPal’s capture is ${capture?.status ?? `missing (order ${order.status})`}.` }]
+  if (c.status === 'failed' && capture?.status === 'PENDING') return [{ kind: 'status_differs', detail: `PayPal has ${c.description}’s payment on its way (capture PENDING); here it is failed.` }]
   if (!paidThere && isPaidHere(c)) return [{ kind: 'status_differs', detail: `${c.description} is ${c.status} here, but PayPal’s order is ${order.status}.` }]
   if (!capture || !paidThere) return []
   const amount = moneyCents(capture.amount)
