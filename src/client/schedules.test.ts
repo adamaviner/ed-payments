@@ -1101,6 +1101,26 @@ describe('a first payment after its checkout closed', () => {
     expect((await calls('scheduleChanged')).map((c) => c.changes)).toEqual([['not_started'], ['started']])
     expect(await calls('scheduleCharged')).toMatchObject([{ first: true, period: '2030-01' }])
   })
+
+  test('expired, and its debit arrives after another schedule took the thing: the expired schedule stays ended and the money is owed back', async () => {
+    const { t, calls, schedule, status, saved, start } = setup()
+    const first = await t.action(api.monthly.startCheckout, { donor: 'd1', processor: 'stripe', method: 'ach' })
+    const session = (await status(first.checkoutId)).processorCheckoutId!
+    await t.fetch('/stripe/webhook', await stripe.expire(session))
+    expect(await schedule(first.scheduleId)).toMatchObject({ status: 'cancelled' })
+    const second = await start(await saved())
+    expect(await schedule(second.scheduleId)).toMatchObject({ status: 'active' })
+    await t.fetch('/stripe/webhook', await stripe.pay(session))
+    expect(await status(first.checkoutId)).toMatchObject({ status: 'processing' })
+    expect(await schedule(first.scheduleId)).toMatchObject({ status: 'cancelled' })
+    expect(await calls('onProcessing')).toEqual([])
+    await t.fetch('/stripe/webhook', await stripe.settleBank(session, true))
+    expect(await status(first.checkoutId)).toMatchObject({ status: 'refund_needed' })
+    expect(await schedule(first.scheduleId)).toMatchObject({ status: 'cancelled' })
+    expect(await schedule(second.scheduleId)).toMatchObject({ status: 'active' })
+    expect((await calls('scheduleChanged')).map((c) => c.changes)).toEqual([['not_started']])
+    expect(await calls('onRefundNeeded')).toMatchObject([{ checkoutId: first.checkoutId, reason: 'This was already paid by another payment.' }])
+  })
 })
 
 describe('a pause and a charge already on its way', () => {

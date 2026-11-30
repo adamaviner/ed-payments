@@ -13,7 +13,7 @@ function setup() {
   const t = createTest()
   const mutate = <F extends FunctionReference<'mutation', 'internal'>>(fn: F, args: FunctionArgs<F>) => t.run(async (ctx): Promise<FunctionReturnType<F>> => await ctx.runMutation(fn, args))
   const read = <F extends FunctionReference<'query', 'internal'>>(fn: F, args: FunctionArgs<F>) => t.run(async (ctx): Promise<FunctionReturnType<F>> => await ctx.runQuery(fn, args))
-  const create = (o: { amountCents?: number; processor?: 'stripe' | 'paypal'; context?: unknown; limitKey?: string; kind?: 'onPage'; now?: number } = {}) =>
+  const create = (o: { amountCents?: number; processor?: 'stripe' | 'paypal'; context?: unknown; limitKey?: string; kind?: 'onPage'; refId?: string; now?: number } = {}) =>
     t.mutation(api.host.create, { now: NOW, ...o })
   const checkout = async (id: string) => (await read(pay.checkouts.get, { id }))!
   const calls = (name?: string) => t.query(api.host.calls, {}).then((cs) => cs.filter((c) => !name || c.name === name))
@@ -109,6 +109,8 @@ describe('checkouts', () => {
     await mutate(pay.checkouts.failStart, { id: lost, error: 'No answer from Stripe.', now: NOW })
     expect(await mutate(pay.checkouts.markProcessing, { id: lost, paymentRef: 'pi_lost', now: NOW })).toEqual({ outcome: 'processing' })
     expect(await checkout(lost)).toMatchObject({ status: 'processing', paymentRef: 'pi_lost' })
+    await mutate(pay.checkouts.settleFailed, { id: lost, reason: 'The bank returned the debit.', now: NOW })
+    expect(await mutate(pay.checkouts.markProcessing, { id: lost, paymentRef: 'pi_lost', now: NOW + 1 })).toEqual({ outcome: 'already_handled', status: 'failed' })
   })
 
   test('abandoned, then paid anyway (a late capture): money taken is still settled', async () => {
@@ -431,17 +433,35 @@ describe('money on a closed checkout', () => {
     await mutate(pay.checkouts.attach, { id: expired, processorCheckoutId: 'cs_1' })
     await mutate(pay.checkouts.abandon, { id: expired, now: NOW })
     expect(await mutate(pay.checkouts.markProcessing, { id: expired, paymentRef: 'pi_1', now: NOW })).toEqual({ outcome: 'processing' })
-    const failed = await create()
+    const failed = await create({ refId: 'o2' })
     await mutate(pay.checkouts.failStart, { id: failed, error: 'Stripe is down', now: NOW })
     expect(await mutate(pay.checkouts.markProcessing, { id: failed, paymentRef: 'pi_2', now: NOW })).toEqual({ outcome: 'processing' })
     expect((await calls('onProcessing')).map((c) => c.args.checkoutId)).toEqual([expired, failed])
-    const cancelled = await create()
+    const cancelled = await create({ refId: 'o3' })
     await mutate(pay.checkouts.attach, { id: cancelled, processorCheckoutId: 'cs_3' })
     await mutate(pay.checkouts.cancel, { id: cancelled, now: NOW })
     expect(await mutate(pay.checkouts.markProcessing, { id: cancelled, paymentRef: 'pi_3', now: NOW })).toEqual({ outcome: 'processing' })
     expect(await calls('onProcessing')).toHaveLength(2)
     expect(await mutate(pay.checkouts.settlePaid, { id: cancelled, paymentRef: 'pi_3', paidCents: 2500, now: NOW })).toMatchObject({ outcome: 'refund_needed' })
     expect((await checkout(cancelled)).status).toBe('refund_needed')
+  })
+
+  test('a second bank payment for a thing another payment already has is processing but not told to the host, and owed back when it arrives', async () => {
+    const { mutate, create, checkout, calls } = setup()
+    const first = await create()
+    await mutate(pay.checkouts.attach, { id: first, processorCheckoutId: 'cs_1' })
+    await mutate(pay.checkouts.abandon, { id: first, now: NOW })
+    await mutate(pay.checkouts.markProcessing, { id: first, paymentRef: 'pi_1', now: NOW })
+    const second = await create()
+    await mutate(pay.checkouts.attach, { id: second, processorCheckoutId: 'cs_2' })
+    await mutate(pay.checkouts.abandon, { id: second, now: NOW })
+    expect(await mutate(pay.checkouts.markProcessing, { id: second, paymentRef: 'pi_2', now: NOW })).toEqual({ outcome: 'processing' })
+    expect((await calls('onProcessing')).map((c) => c.args.checkoutId)).toEqual([first])
+    expect(await mutate(pay.checkouts.settlePaid, { id: second, paymentRef: 'pi_2', paidCents: 2500, now: NOW })).toMatchObject({
+      outcome: 'refund_needed',
+      reason: 'This was already paid by another payment.',
+    })
+    expect((await checkout(second)).status).toBe('refund_needed')
   })
 
   test('a PayPal capture claims the checkout: one claim at a time, and the buyer can’t cancel it until the claim goes stale', async () => {

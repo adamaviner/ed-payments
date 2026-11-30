@@ -173,13 +173,14 @@ export const defined = app.defineModules({
         context: v.optional(v.any()),
         limitKey: v.optional(v.string()),
         kind: v.optional(v.literal('onPage')),
+        refId: v.optional(v.string()),
         now: v.number(),
       },
       handler: async (ctx, a): Promise<string> =>
         await ctx.runMutation(app.components.payments.checkouts.create, {
           kind: a.kind,
           app: 'test',
-          ref: { type: 'offering', id: 'o1' },
+          ref: { type: 'offering', id: a.refId ?? 'o1' },
           purpose: 'order',
           description: 'A bowl',
           amountCents: a.amountCents ?? 2500,

@@ -25,7 +25,7 @@ export async function takesFirstMethod(ctx: QueryCtx, s: Doc<'schedules'>): Prom
   if (s.paymentMethodId) return false
   if (s.status === 'starting' || (s.paypalVaultPending && LIVE.has(s.status))) return true
   const first = s.lastCheckoutId ? await ctx.db.get(s.lastCheckoutId) : null
-  return !!first && revivable(s, first)
+  return !!first && (await revivable(ctx, s, first))
 }
 
 /** The PayPal token as the owner's saved method (their PayPal customer made if they have none). Repeats change nothing. */

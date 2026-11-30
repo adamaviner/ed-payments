@@ -10,7 +10,7 @@ import { dollars } from '../core/money.js'
 import { callbacks, checkoutKind, checkoutStatus, declineKind, method, payer, processor, ref } from './schema.js'
 import { giveBackOne, limitsArg, takeAll } from './limits.js'
 import { noteScheduleCheckout, scheduleAbandoned, scheduleFailed, schedulePaid, scheduleProcessing } from './schedules.js'
-import { CAPTURE_CLAIM_MS, cancelledByBuyer, chainOf, closeChain, counts, lastInChain, openForRef, paidElsewhere, paidForRef, paidInChain, periodPaid } from './chain.js'
+import { CAPTURE_CLAIM_MS, cancelledByBuyer, chainOf, closeChain, counts, lastInChain, openForRef, paidElsewhere, paidForRef, periodPaid } from './chain.js'
 import { scheduleForThing } from './scheduleHelpers.js'
 
 const already = v.object({ outcome: v.literal('already_handled'), status: checkoutStatus })
@@ -207,12 +207,14 @@ export const markProcessing = mutation({
     // payment that failed at the processor (a bounced debit, a declined capture) stays failed: a late "processing" for it is stale.
     const stale = c.status === 'failed' && c.startFailedAt === undefined
     if (!SETTLEABLE.has(c.status) || c.status === 'processing' || stale) return { outcome: 'already_handled' as const, status: c.status }
-    const patch = { status: 'processing' as const, paymentRef: paymentRef ?? c.paymentRef, method: method ?? c.method, lastError: undefined, lastCheckedAt: now }
+    // startFailedAt is cleared: the lift from failed is allowed once, so a later failure of this payment is final.
+    const patch = { status: 'processing' as const, paymentRef: paymentRef ?? c.paymentRef, method: method ?? c.method, lastError: undefined, lastCheckedAt: now, startFailedAt: undefined }
     await ctx.db.patch(c._id, patch)
     await resolveIssue(ctx, c._id, 'charge_unknown', now)
-    // The buyer cancelled it, or another payment in its chain of presses came first: the money will be
-    // owed back when it arrives (settlePaid), so the sale isn't going ahead.
-    if (cancelledByBuyer(c) || (await paidInChain(ctx, c))) return { outcome: 'processing' as const }
+    // The buyer cancelled it, or another payment came first (in its chain of presses, for its schedule's period, or for
+    // the thing: another start, or a schedule other than its own): the money will be owed back when it arrives
+    // (settlePaid's paidElsewhere), so the sale isn't going ahead, the host isn't told and its schedule doesn't move or start.
+    if (cancelledByBuyer(c) || (await paidElsewhere(ctx, c))) return { outcome: 'processing' as const }
     await scheduleProcessing(ctx, { ...c, ...patch }, now)
     await notifyHost(ctx, { ...c, ...patch }, 'onProcessing', { paymentRef: patch.paymentRef ?? null, amountCents: c.amountCents }, now)
     return { outcome: 'processing' as const, ...(await closeChain(ctx, c, now)) }

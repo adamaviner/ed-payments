@@ -1,10 +1,10 @@
 // A schedule's periods: a checkout made for one, its payment or failure settled in the checkout's transaction, the next
 // period, a retry or lapsing (called from checkouts.ts).
 import type { Doc, Id } from './_generated/dataModel.js'
-import { type MutationCtx } from './_generated/server.js'
+import { type MutationCtx, type QueryCtx } from './_generated/server.js'
 import { type DeclineKind } from '../core/declines.js'
 import { chargeTimeOf, retryTime, shiftPeriod } from '../core/schedule.js'
-import { DAY, HOUR, tellHost, changed, scheduleIssueKey } from './scheduleHelpers.js'
+import { DAY, HOUR, tellHost, changed, scheduleIssueKey, scheduleForThing } from './scheduleHelpers.js'
 import { resolveIssue } from './lib.js'
 
 /** A checkout was made for a schedule (checkouts.create): it is the period's latest try. */
@@ -93,10 +93,14 @@ export type CheckoutDoc = Doc<'checkouts'>
 
 /**
  * A schedule that never started because its first checkout expired or failed, whose first payment
- * arrived anyway on a checkout the payer didn't cancel: it starts after all.
+ * arrived anyway on a checkout the payer didn't cancel: it starts after all, unless another schedule
+ * has the thing by now (one live schedule per thing; that payment is owed back, settlePaid's paidElsewhere).
  */
-export const revivable = (s: Doc<'schedules'>, c: Pick<CheckoutDoc, 'schedulePeriod' | 'cancelledByBuyerAt' | 'closedBy'>) =>
-  s.status === 'cancelled' && s.neverStarted === true && (c.cancelledByBuyerAt === undefined || c.closedBy === 'press') && c.schedulePeriod === s.firstPeriod
+export async function revivable(ctx: QueryCtx, s: Doc<'schedules'>, c: Pick<CheckoutDoc, 'schedulePeriod' | 'cancelledByBuyerAt' | 'closedBy'>): Promise<boolean> {
+  if (s.status !== 'cancelled' || s.neverStarted !== true || (c.cancelledByBuyerAt !== undefined && c.closedBy !== 'press') || c.schedulePeriod !== s.firstPeriod) return false
+  const live = await scheduleForThing(ctx, s)
+  return !live || live._id === s._id
+}
 
 /** A schedule's first payment arrived (or is on its way): it starts. */
 export async function start(ctx: MutationCtx, s: Doc<'schedules'>, c: CheckoutDoc, now: number) {
@@ -108,7 +112,7 @@ export async function start(ctx: MutationCtx, s: Doc<'schedules'>, c: CheckoutDo
 export async function scheduleProcessing(ctx: MutationCtx, c: CheckoutDoc, now: number) {
   const s = c.scheduleId ? await ctx.db.get(c.scheduleId) : null
   if (!s || !c.schedulePeriod) return
-  if (s.status === 'starting' || revivable(s, c)) return await start(ctx, s, c, now)
+  if (s.status === 'starting' || (await revivable(ctx, s, c))) return await start(ctx, s, c, now)
   if (s.status !== 'cancelled') await advance(ctx, s, c.schedulePeriod, now)
 }
 
@@ -116,7 +120,7 @@ export async function schedulePaid(ctx: MutationCtx, c: CheckoutDoc, paid: { pai
   const s = c.scheduleId ? await ctx.db.get(c.scheduleId) : null
   if (!s || !c.schedulePeriod) return
   const first = c.schedulePeriod === s.firstPeriod
-  if (s.status === 'starting' || revivable(s, c)) await start(ctx, s, c, now)
+  if (s.status === 'starting' || (await revivable(ctx, s, c))) await start(ctx, s, c, now)
   else if (s.status !== 'cancelled') await advance(ctx, s, c.schedulePeriod, now)
   await tellHost(ctx, s._id, 'onCharged', { checkoutId: c._id, period: c.schedulePeriod, paidCents: paid.paidCents, paymentRef: paid.paymentRef, first }, now, c._id)
 }
