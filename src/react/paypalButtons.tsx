@@ -8,7 +8,7 @@ import { useAction } from 'convex/react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { EmbeddedPayment } from '../client/index.js'
 import { Fallback, loadScript, paypalSdkUrl, useReportLoad, useSlow, type Load } from './embedded.js'
-import { errorMessage } from './errors.js'
+import { payerMessage } from './errors.js'
 import { navigateTo, useLatest } from './hooks.js'
 import type { CompleteReturnRef } from './types.js'
 import { cn, ErrorNote } from './ui.js'
@@ -115,7 +115,7 @@ function RenderedButton(a: PaypalButtonProps) {
       try {
         return await latest.current.create()
       } catch (err) {
-        pressFailed = { said: errorMessage(err, latest.current.words.startFailed) }
+        pressFailed = { said: payerMessage(err, latest.current.words.startFailed) }
         say(pressFailed.said)
         throw err
       }

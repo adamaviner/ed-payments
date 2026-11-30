@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { OnPagePayment as OnPage, StartedOnPage } from '../client/index.js'
 import { DEFAULT_FEE_RATES, feeRates, type QuoteInputs } from '../core/fees.js'
@@ -266,7 +267,7 @@ test('picker: a PayPal decline (declined and reordered) is said; the next press 
 
 test('picker: the app refusing to start the PayPal payment is said in its words', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
-  const start = vi.fn(() => Promise.reject(new Error('Too many tries. Wait a minute.')))
+  const start = vi.fn(() => Promise.reject(new ConvexError('Too many tries. Wait a minute.')))
   render(<OnPagePayment {...props(start)} amountCents={2_500} tabs={TABS} method="paypal" />)
   await finish(paypalSdkUrl('client-1'))
   await waitFor(() => expect(buttons).toHaveLength(1))

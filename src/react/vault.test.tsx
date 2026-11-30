@@ -108,7 +108,7 @@ test('card fields: the four fields render, and the button gets a setup token, ha
 })
 
 test('card fields: the app refusing a card is said in its words, PayPal refusing one in plain words, and it can be tried again', async () => {
-  const onSaved = vi.fn(() => Promise.reject(new Error('That card couldn’t be verified. Please check the details, or use another card.')))
+  const onSaved = vi.fn(() => Promise.reject(new ConvexError('That card couldn’t be verified. Please check the details, or use another card.')))
   render(<PaypalCardFields clientId="client-1" createSetupToken={() => Promise.resolve('S1')} onSaved={onSaved} submitLabel="Place bid" />)
   await finishScript(paypalVaultSdkUrl('client-1'))
   const button = await screen.findByRole('button', { name: 'Place bid' })
@@ -124,7 +124,7 @@ test('card fields: the app refusing a card is said in its words, PayPal refusing
   })
   expect(screen.getByRole('alert').textContent).toMatch(/^PayPal couldn’t check that card/)
   submitImpl = (o) => o.createVaultSetupToken().then(() => undefined)
-  const refuse = vi.fn(() => Promise.reject(new Error('Too many attempts. Try again in a minute.')))
+  const refuse = vi.fn(() => Promise.reject(new ConvexError('Too many attempts. Try again in a minute.')))
   cleanup()
   render(<PaypalCardFields clientId="client-1" createSetupToken={refuse} onSaved={onSaved} submitLabel="Place bid" />)
   const again = await screen.findByRole('button', { name: 'Place bid' })
@@ -152,7 +152,7 @@ test('PayPal button: only the PayPal funding source; approving saves with the se
   expect(await buttons[0].createVaultSetupToken()).toBe('SETUP2')
   await act(() => buttons[0].onApprove({ vaultSetupToken: 'SETUP2' }))
   expect(onSaved).toHaveBeenCalledWith('SETUP2')
-  onSaved.mockRejectedValueOnce(new Error('Too many tries just now.'))
+  onSaved.mockRejectedValueOnce(new ConvexError('Too many tries just now.'))
   await act(() => buttons[0].onApprove({ vaultSetupToken: 'SETUP2' }))
   expect(screen.getByRole('alert').textContent).toBe('Too many tries just now.')
 })

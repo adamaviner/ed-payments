@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { errorMessage } from './errors.js'
+import { adminMessage } from './errors.js'
 
 /**
  * Runs one row's actions one at a time, keeping the last error to show next to them. A second action
@@ -20,7 +20,7 @@ export function useSaver() {
       await fn()
       return true
     } catch (err) {
-      setError(errorMessage(err))
+      setError(adminMessage(err))
       return false
     } finally {
       running.current = false

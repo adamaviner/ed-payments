@@ -13,11 +13,12 @@
 //
 // The Elements options come from the same constants as the server's intents (core/savedMethods.ts),
 // because Stripe refuses to confirm an intent whose method types or options differ from the form's.
+import { ConvexError } from 'convex/values'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES, stripeMethodType, type SavedMethodType } from '../core/savedMethods.js'
 import type { SavedMethodKind } from '../core/types.js'
 import { loadScript, STRIPE_JS, useReportLoad, useSlow, type Load } from './embedded.js'
-import { errorMessage } from './errors.js'
+import { payerMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import { Button, cn, ErrorNote } from './ui.js'
 import type { OnPagePayment } from '../client/index.js'
@@ -330,7 +331,7 @@ export function StripeSaveMethod({ publishableKey, methods = [], createSetupInte
         saved.current ??= await saveMethod(f)
         await latest.current.onSaved(saved.current)
       } catch (err) {
-        setError(err instanceof Refused ? err.message : errorMessage(err, 'The payment method couldn’t be saved. Please try again.'))
+        setError(err instanceof Refused ? err.message : payerMessage(err, 'The payment method couldn’t be saved. Please try again.'))
       }
     })
 
@@ -416,7 +417,7 @@ export function StripeRetryPayment({ publishableKey, amountCents, createPayment,
       try {
         await pay(f)
       } catch (err) {
-        setError(err instanceof Refused ? err.message : errorMessage(err, 'The payment couldn’t be started. Please try again.'))
+        setError(err instanceof Refused ? err.message : payerMessage(err, 'The payment couldn’t be started. Please try again.'))
       }
     })
 
@@ -535,7 +536,7 @@ export function StripeOnPagePayment({
     const checked = await elements.submit()
     if (checked.error) refused(checked.error, 'Check the payment details.')
     const onPage = await latest.current.start()
-    if (onPage.processor !== 'stripe') throw new Error(WRONG_PROCESSOR)
+    if (onPage.processor !== 'stripe') throw new ConvexError(WRONG_PROCESSOR)
     const { payer: billing } = latest.current
     const { error: stripeError, paymentIntent } = await stripe.confirmPayment({
       elements,
@@ -558,7 +559,7 @@ export function StripeOnPagePayment({
       try {
         await pay(f)
       } catch (err) {
-        setError(err instanceof Refused ? err.message : errorMessage(err, 'The payment couldn’t be started. Please try again.'))
+        setError(err instanceof Refused ? err.message : payerMessage(err, 'The payment couldn’t be started. Please try again.'))
       }
     })
 

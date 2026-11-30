@@ -8,11 +8,12 @@
 // (classNames over the library's defaults, the processors' frames styled from usePageTheme).
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { useQuery } from 'convex/react'
+import { ConvexError } from 'convex/values'
 import { quote, type QuoteInputs } from '../core/fees.js'
 import type { Method, Processor } from '../core/types.js'
 import type { OnPagePayment as OnPage, StartedOnPage, StartedRedirect } from '../client/index.js'
 import { Fallback, type Load } from './embedded.js'
-import { errorMessage } from './errors.js'
+import { payerMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import { PaypalCaptureButton } from './paypalButtons.js'
 import { StripeOnPagePayment, StripeRetryPayment, WRONG_PROCESSOR, type Payer, type RetryPaymentOutcome, type StripeAppearance } from './stripe.js'
@@ -265,7 +266,7 @@ function NewPanel({
   if (method === 'paypal' && p.paypalClientId) {
     const order = async () => {
       const onPage = await start()
-      if (onPage.processor !== 'paypal' || onPage.clientId !== p.paypalClientId) throw new Error(WRONG_PROCESSOR)
+      if (onPage.processor !== 'paypal' || onPage.clientId !== p.paypalClientId) throw new ConvexError(WRONG_PROCESSOR)
       return onPage
     }
     return <PaypalCaptureButton key="paypal-button" clientId={p.paypalClientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
@@ -318,7 +319,7 @@ function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPag
     const clientId = p.paypalClientId
     const order = async () => {
       const started = await latest.current({ method: 'paypal' })
-      if (!('embedded' in started) || started.embedded.clientId !== clientId) throw new Error(WRONG_PROCESSOR)
+      if (!('embedded' in started) || started.embedded.clientId !== clientId) throw new ConvexError(WRONG_PROCESSOR)
       return started.embedded
     }
     return <PaypalCaptureButton key="paypal-button" clientId={clientId} order={order} {...buttonProps(p, tab)} onLoad={onLoad} />
@@ -326,7 +327,7 @@ function RetryPanel({ p, tab, onLoad }: { p: RetryOnPagePaymentProps; tab: OnPag
   if (!p.stripePublishableKey) return null
   const createPayment = async () => {
     const started = await latest.current({ method: tab.method })
-    if (!('clientSecret' in started)) throw new Error(WRONG_PROCESSOR)
+    if (!('clientSecret' in started)) throw new ConvexError(WRONG_PROCESSOR)
     return started.clientSecret
   }
   return (
@@ -384,7 +385,7 @@ function RedirectFallback({
         lastRef.current = started.checkoutId
         navigateTo(p.leave, started.redirectUrl)
       } catch (err) {
-        setError(errorMessage(err, 'The payment couldn’t be started. Please try again.'))
+        setError(payerMessage(err, 'The payment couldn’t be started. Please try again.'))
       }
     })
   return <Fallback load={load} processor={processor} onFallback={() => void redirect()} disabled={busy || p.disabled} error={error} className={className} />

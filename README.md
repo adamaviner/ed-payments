@@ -128,7 +128,7 @@ The browser side of the payment paths, for an app's React code, over the functio
 - saving a method to charge later: `PaypalCardFields`, `PaypalSaveButton`, `StripeSaveMethod`, and
   `useStripeSetupReturn` for a save that needed a redirect;
 - the return page: `checkoutReturnToken` and `useCheckoutReturn`;
-- Admin → Payments: `PaymentsAdminPage`, with `parseRefundAmount`, `refundableCents` and `errorMessage`.
+- Admin → Payments: `PaymentsAdminPage`, with `parseRefundAmount`, `refundableCents` and `adminMessage`.
 
 Its `react` peer
 dependency is optional, so an app with no React (or its own pages) needs nothing more. It brings its
@@ -421,7 +421,9 @@ the capture has started, anything else (an error, no answer) also goes to `retur
 how it stands, because a capture whose answer was lost may have taken the money.
 
 Also exported: `parseRefundAmount(text, leftCents)`, `refundableCents(checkout, openRefunds)`,
-`errorMessage(err)`, and the types (`PaymentsAdminApi`, `CompleteReturnRef`, `OpenRefund`,
+`adminMessage(err)` (an error as an admin may read it: the server's own sentence), `payerMessage(err, fallback)` (what the
+payment components show a payer: only a `ConvexError`'s words, anything else the fallback, so throw `ConvexError` for a
+refusal the payer should read), and the types (`PaymentsAdminApi`, `CompleteReturnRef`, `OpenRefund`,
 `CheckoutSummary`, `PaymentIssue`, `CheckoutReturn`, `RefundQuestion`). For a badge, query `api.paymentsAdmin.openCount`.
 
 ### Page colours for the payment fields
@@ -914,6 +916,13 @@ the webhooks registered on the live deployment:
     decline, pay on the retry page with PayPal's buttons.
 
 ## Upgrade notes
+
+### Unreleased
+
+- **Payer-facing errors** (React): the payment components show a payer only a `ConvexError`'s words (its string, or its
+  data's `message`); any other error shows the component's own sentence and goes to `console.warn`. In production Convex
+  hides a plain `Error`'s message anyway, so a refusal the payer should read (in `start`, `onSaved`, `createSetupToken`)
+  must be a `ConvexError`. `errorMessage` is renamed `adminMessage` (the old name stays for now); `payerMessage` is new.
 
 ### v0.11.0
 

@@ -47,6 +47,10 @@ the v0.2 plan ("own all payment paths, bids included").
 - State flags are fields, never `lastError` text.
 - Index scans use cursors; a row that is skipped must leave the scanned range.
 
+## Errors
+
+- Payer-facing components show only ConvexError data (`payerMessage`); anything else is the component's fallback sentence, the error to `console.warn`. `adminMessage` (wire text parsed) is for admin pages only.
+
 ## Releasing
 
 - After a release, update README "Status" and the install tag in "Adopt in 5 steps"; a hand-off note is per-task and is deleted when the task ends.

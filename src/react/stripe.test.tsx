@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES } from '../core/savedMethods.js'
 import { forgetScripts, STRIPE_JS } from './embedded.js'
@@ -193,7 +194,7 @@ test('saving: Stripe refusing the method is said; the payer can try again', asyn
 
 test('saving: the app refusing (onSaved throws) is said; again uses the same method, until the payer changes the fields', async () => {
   const createSetupIntent = vi.fn(() => Promise.resolve('seti_1_secret_x'))
-  const onSaved = vi.fn<(id: string) => Promise<void>>().mockRejectedValueOnce(new Error('Your bid must be at least $50.00')).mockResolvedValue()
+  const onSaved = vi.fn<(id: string) => Promise<void>>().mockRejectedValueOnce(new ConvexError('Your bid must be at least $50.00')).mockResolvedValue()
   render(<StripeSaveMethod publishableKey="pk_test_1" createSetupIntent={createSetupIntent} onSaved={onSaved} submitLabel="Place bid" />)
   const button = await ready('Place bid')
   await press(button)
@@ -437,12 +438,25 @@ test('on-page: a decline is said; the next press starts again and pays, then goe
   expect(button.hasAttribute('disabled')).toBe(true)
 })
 
-test('on-page: the app refusing to start is said in its words, and nothing is confirmed', async () => {
-  const start = vi.fn().mockRejectedValueOnce(new Error('[CONVEX A(donations:start)] [Request ID: 1] Server Error\nUncaught Error: Give at least $5.\n  at x')).mockResolvedValue(stripeOnPage(1))
+test('on-page: the app refusing to start (a ConvexError) is said in its words, and nothing is confirmed', async () => {
+  const start = vi
+    .fn()
+    .mockRejectedValueOnce(new ConvexError({ code: 'too_small', message: 'Give at least $5.' }))
+    .mockResolvedValue(stripeOnPage(1))
   render(<StripeOnPagePayment publishableKey="pk_test_1" amountCents={400} start={start} submitLabel="Give" navigate={() => {}} />)
   const button = await ready('Give')
   await press(button)
   expect(screen.getByRole('alert').textContent).toBe('Give at least $5.')
+  expect(confirmPayment).not.toHaveBeenCalled()
+})
+
+test('on-page: any other error from start is the form’s own sentence, never Convex’s wire text; the error goes to the console', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const wire = new Error('[CONVEX A(donations:start)] [Request ID: 5f] Server Error\nUncaught Error: Checkout co_1 was closed while it started.\n  at x')
+  render(<StripeOnPagePayment publishableKey="pk_test_1" amountCents={400} start={() => Promise.reject(wire)} submitLabel="Give" navigate={() => {}} />)
+  await press(await ready('Give'))
+  expect(screen.getByRole('alert').textContent).toBe('The payment couldn’t be started. Please try again.')
+  expect(warn).toHaveBeenCalledWith('payments:', wire)
   expect(confirmPayment).not.toHaveBeenCalled()
 })
 

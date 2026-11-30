@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { forgetScripts } from './embedded.js'
 import type { CompleteReturnRef } from './types.js'
@@ -182,7 +183,7 @@ test('on-page: a capture that failed the checkout (PayPal’s declined card) is 
 
 test('on-page: the app refusing to start is said in its words, and nothing is captured', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
-  const start = vi.fn(() => Promise.reject(new Error('Give at least $5.')))
+  const start = vi.fn(() => Promise.reject(new ConvexError('Give at least $5.')))
   render(<PaypalOnPagePayment clientId="client-1" start={start} completeReturn={completeReturn} submitLabel="Give $25" navigate={vi.fn()} />)
   await loaded('Give $25')
   fireEvent.click(screen.getByRole('button', { name: 'Give $25' }))
@@ -220,7 +221,7 @@ test('on-page: the app refusing to start is said even when PayPal reports it to 
   submitImpl = async (o) => {
     await o.createOrder().catch(() => {})
   }
-  render(<PaypalOnPagePayment clientId="client-1" start={() => Promise.reject(new Error('Give at least $5.'))} completeReturn={completeReturn} submitLabel="Give $25" navigate={vi.fn()} />)
+  render(<PaypalOnPagePayment clientId="client-1" start={() => Promise.reject(new ConvexError('Give at least $5.'))} completeReturn={completeReturn} submitLabel="Give $25" navigate={vi.fn()} />)
   await loaded('Give $25')
   fireEvent.click(screen.getByRole('button', { name: 'Give $25' }))
   expect((await screen.findByRole('alert')).textContent).toBe('Give at least $5.')
