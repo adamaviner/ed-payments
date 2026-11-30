@@ -153,7 +153,7 @@ test('saving: the form shows with no SetupIntent, card first, in the deferred-in
   expect(made).toHaveLength(1)
   expect(made[0].key).toBe('pk_test_1')
   expect(made[0].options).toEqual({ ...saveMethodElementsOptions(['card', 'ach']), appearance: night })
-  expect(made[0].element).toEqual({ paymentMethodOrder: ['card', 'us_bank_account'] })
+  expect(made[0].element).toEqual({ paymentMethodOrder: ['card', 'us_bank_account'], layout: { type: 'accordion', defaultCollapsed: false } })
   expect(createSetupIntent).not.toHaveBeenCalled()
   expect(confirmSetup).not.toHaveBeenCalled()
 })
@@ -172,6 +172,7 @@ test('saving: with the payer given, Stripe doesn’t ask their name and email ag
   const button = await ready('Place bid')
   expect(made[0].element).toEqual({
     paymentMethodOrder: ['card', 'us_bank_account'],
+    layout: { type: 'accordion', defaultCollapsed: false },
     fields: { billingDetails: { name: 'never', email: 'never' } },
     defaultValues: { billingDetails: { name: 'Ada Lovelace', email: 'ada@example.org' } },
   })
@@ -331,6 +332,7 @@ test('on-page: the form shows for the amount with nothing started, the payer’s
   expect(made[0].options).not.toHaveProperty('setupFutureUsage')
   expect(made[0].element).toEqual({
     paymentMethodOrder: ['card', 'us_bank_account'],
+    layout: { type: 'accordion', defaultCollapsed: false },
     fields: { billingDetails: { name: 'never', email: 'never' } },
     defaultValues: { billingDetails: { name: 'Ada Lovelace', email: 'ada@example.org' } },
   })
@@ -653,12 +655,12 @@ test('link false hides Link on each Stripe form (wallets.link never), with the s
     <StripeSaveMethod publishableKey="pk_test_1" link={false} createSetupIntent={() => Promise.resolve('seti_1_secret_x')} onSaved={() => Promise.resolve()} submitLabel="Place bid" />,
   )
   await ready('Place bid')
-  expect(made[0].element).toEqual({ paymentMethodOrder: ['card', 'us_bank_account'], wallets: { link: 'never' } })
+  expect(made[0].element).toEqual({ paymentMethodOrder: ['card', 'us_bank_account'], layout: { type: 'accordion', defaultCollapsed: false }, wallets: { link: 'never' } })
   expect(made[0].options).toEqual({ ...saveMethodElementsOptions([]), appearance: {} })
   save.unmount()
   const retry = render(<StripeRetryPayment publishableKey="pk_test_1" link={false} amountCents={1_000} createPayment={() => Promise.resolve('pi_1_secret_x')} onPaid={vi.fn()} submitLabel="Pay $10" />)
   await ready('Pay $10')
-  expect(made[1].element).toEqual({ paymentMethodOrder: ['card', 'us_bank_account'], wallets: { link: 'never' } })
+  expect(made[1].element).toEqual({ paymentMethodOrder: ['card', 'us_bank_account'], layout: { type: 'accordion', defaultCollapsed: false }, wallets: { link: 'never' } })
   retry.unmount()
   const payer = { name: 'Ada Lovelace', email: 'ada@example.org' }
   const props = { publishableKey: 'pk_test_1', amountCents: 2_500, methods: ['card'] as const, payer, start: () => Promise.resolve(stripeOnPage(1)), submitLabel: 'Give $25' }
