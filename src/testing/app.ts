@@ -20,7 +20,7 @@ export const app = defineTestApp({
 })
 
 /** What the host's paid callback does: record the order, refuse, or throw after writing. */
-export const paidBehaviour = v.object({ refuse: v.optional(v.string()), throwAfterWrite: v.optional(v.string()) })
+const paidBehaviour = v.object({ refuse: v.optional(v.string()), throwAfterWrite: v.optional(v.string()) })
 
 /** The test app's context: everything optional, so a test passes only what it is about. */
 export const context = v.object({

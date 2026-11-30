@@ -22,7 +22,7 @@ export async function sendRefund(p: Payments, ctx: RunActionCtx, refundId: strin
  * timeout or crash returns the same refund instead of making a second. When the outcome is unknown
  * (no answer, a 5xx) the refund stays sending and sweep sends it again under the same key.
  */
-export async function pushRefund(p: Payments, ctx: RunActionCtx, r: { refundId: string; key: string; processor: Processor; paymentRef: string; amountCents: number }) {
+async function pushRefund(p: Payments, ctx: RunActionCtx, r: { refundId: string; key: string; processor: Processor; paymentRef: string; amountCents: number }) {
   const finish = (x: { ok: boolean; done: boolean; unknown?: boolean; processorRefundId?: string; error?: string }) =>
     ctx.runMutation(p.component.refunds.finish, { refundId: r.refundId, ...x, now: Date.now() })
   // Only the processor call is guarded: a failure recording its answer must not be taken for a refusal

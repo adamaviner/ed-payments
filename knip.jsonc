@@ -1,0 +1,29 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // Convex calls the component's and the example's functions through _generated/api, which knip can't follow, so
+  // every module that registers functions is an entry. The package.json exports, the bin and the tests are found on their own.
+  "entry": [
+    "src/component/schema.ts",
+    "src/component/customers.ts",
+    "src/component/checkouts.ts",
+    "src/component/events.ts",
+    "src/component/disputes.ts",
+    "src/component/issues.ts",
+    "src/component/limits.ts",
+    "src/component/maintenance.ts",
+    "src/component/refunds.ts",
+    "src/component/schedules.ts",
+    "src/component/settings.ts",
+    "example/convex/*.ts",
+    "example/src/*.tsx",
+    // npm run test:sandbox (vitest.sandbox.config.ts), whose files are picked by the keys present.
+    "sandbox/*.sandbox.test.ts",
+  ],
+  "project": ["src/**/*.{ts,tsx}", "example/**/*.{ts,tsx}", "sandbox/**/*.ts", "*.ts"],
+  "ignoreIssues": {
+    // errorMessage is adminMessage's old name, kept for ed-market (remove-after in src/react/errors.ts).
+    "src/react/errors.ts": ["duplicates"],
+    // errorText is serverErrorText's old name, kept for hosts (remove-after in src/client/util.ts).
+    "src/client/util.ts": ["duplicates"],
+  },
+}

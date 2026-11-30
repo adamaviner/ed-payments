@@ -18,7 +18,7 @@ import { cleanPayer, serverErrorText, refuseChangedQuote, type Shown } from './u
 
 export type ScheduleView = NonNullable<Awaited<ReturnType<Payments['getSchedule']>>>
 
-export interface ScheduleBaseArgs<T> {
+interface ScheduleBaseArgs<T> {
   /** Whose saved method it charges, as for setupPaymentMethod (e.g. { type: 'donor', id }). */
   owner: Ref
   /** What it is for in the app, e.g. { type: 'monthlyDonation', id }; every charge carries it too. */

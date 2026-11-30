@@ -271,7 +271,7 @@ export async function capturePaypal(p: Payments, ctx: RunActionCtx, checkoutId: 
  * capture): no money moved, so the claim goes, and the payer's next press pays a new order under the
  * same checkout (no start counted).
  */
-export async function orderSpent(p: Payments, ctx: RunActionCtx, c: Checkout): Promise<'reordered' | 'declined'> {
+async function orderSpent(p: Payments, ctx: RunActionCtx, c: Checkout): Promise<'reordered' | 'declined'> {
   await ctx.runMutation(p.component.checkouts.releaseCapture, { id: c.id })
   const fresh = await reorder(p, ctx, c).catch((err: unknown) => {
     console.error(`payments: a new PayPal order for checkout ${c.id} failed: ${serverErrorText(err)}`)

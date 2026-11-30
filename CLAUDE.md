@@ -2,11 +2,13 @@
 
 Convex component + client that owns Earthdance's payment paths: Stripe and PayPal checkouts, saved
 methods charged off-session, on-session retries, webhooks, refunds, disputes, the nightly comparison.
-`README.md` has the design, the API, host set-up and releasing; `AGENTS.md` is the rules shipped to
+`README.md` has the design, host set-up and releasing, `docs/api.md` the API, `docs/upgrading.md` the upgrade notes
+(changes apps act on go under its "Unreleased"); `AGENTS.md` is the rules shipped to
 apps that use it. The plans it was built from are ed-schedule's `payments_library_plan.md` (v0.1) and
 the v0.2 plan ("own all payment paths, bids included").
 
-- `npm run check` before committing (build first; the example app typechecks through `dist`).
+- `npm run check` before committing (build first; the example app typechecks through `dist`). It runs `npm run knip`
+  (unused files, exports and dependencies; `knip.jsonc` names the Convex function modules as entries).
 - `npm run test:sandbox` with test keys (`ED_PAYMENTS_SANDBOX_ENV=<env file>`) after changing wire code.
 - After changing component functions or schema: `npm run build:codegen` and commit `src/component/_generated`.
 - Formatting is Prettier's (no semicolons, single quotes, 200 columns). Imports inside `src` use `.js` extensions.
@@ -32,7 +34,7 @@ the v0.2 plan ("own all payment paths, bids included").
 
 - Facade: `src/client/index.ts` (`Payments`; its doc blocks are the API docs, a module function behind one says "See Payments.x"; the client modules call each other directly, not through `Payments`); hosted checkouts: starting `src/client/hosted.ts` (re-exports the rest), settling `hostedSettle.ts`, the return page and `cancel` `hostedReturn.ts`, reuse and replacing `hostedReuse.ts`; refunds `src/client/refunds.ts` + `src/component/refunds.ts`; sweep `src/client/sweep.ts`
 - On-page presses and one payment per thing (replaces, reuse, chains): `hosted.ts` `start` / `beginScheduleFirst` (one `begin` behind both) + `hostedReuse.ts` `reuseOrClose` / `reopen` + `src/component/checkouts.ts` `createForRef` (the registered functions; helpers `paidForRef` / `openForRef` / `paidElsewhere` / `chainOf` / `closeChain` / `counts` in `src/component/chain.ts`); `startOnPage` in `src/client/schedules.ts`; the picker in `src/react/onPagePayment.tsx`
-- The PayPal button (script, press, capture, decline wording) for embedded, on-page and saving: `src/react/paypalButtons.tsx`; Stripe Payment Element: `src/react/stripe.tsx` `usePaymentElement`
+- The PayPal button (script, press, capture, decline wording) for embedded, on-page and saving: `src/react/paypalButtons.tsx`; Stripe Payment Element: `src/react/usePaymentElement.ts` (mounting and in-place changes), the forms in `stripe.tsx`, Elements options and the Stripe.js types in `stripeElements.ts`, `useStripeSetupReturn` in `stripeSetupReturn.ts`
 - Quote and fees: `src/core/fees.ts`
 - Saved methods + off-session charges: `src/client/saved.ts` (`chargeNow`), recording one and which processor charges a method `src/client/offSession.ts` (`chargeOffSession`, `chargeTarget`); PayPal vault: `src/client/paypalVault.ts`
 - Monthly schedules: `src/component/schedules.ts` (the registered functions; helpers in `scheduleView.ts` the view, `scheduleHelpers.ts` host callbacks and restart, `schedulePeriods.ts` a period's checkout, payment, failure and retry, `scheduleMethod.ts` the saved method) + `src/client/schedules.ts` (charging)

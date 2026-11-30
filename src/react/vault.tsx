@@ -14,7 +14,7 @@ import type { EmbeddedPayment, OnPagePayment } from '../client/index.js'
 import { payerMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import type { CompleteReturnRef } from './types.js'
-import { captureOutcome, PaypalButton, type ButtonWords, type PaypalButtonsSdk } from './paypalButtons.js'
+import { captureOutcome, PaypalButton, type ButtonWords, type Capture, type PaypalButtonsSdk } from './paypalButtons.js'
 import { WRONG_PROCESSOR } from './stripe.js'
 import { Button, cn, ErrorNote } from './ui.js'
 
@@ -343,12 +343,7 @@ function useCardPayment(a: {
   failedIsDecline?: boolean
 }) {
   const capture = useAction(a.completeReturn)
-  // null: no capture asked for yet; capturing: asked, no answer (yet).
-  const outcome = useRef<'capturing' | 'paid' | 'declined' | 'failed' | null>(null)
-  // What the app's start threw (said as it is), as PayPal only reports it as a failed submit.
-  const startError = useRef<unknown>(null)
-  // The order the press paid, for its return page.
-  const paying = useRef<CardOrder | null>(null)
+  const press = useRef<CardPress>(newPress())
   // A ref as well as state: once paid (or gone to the return page to find out), no press may start another payment.
   const doneRef = useRef(false)
   const [done, setDone] = useState(false)
@@ -358,26 +353,7 @@ function useCardPayment(a: {
   const { boxes, fields, load } = useCardFields({ clientId: a.clientId, orderKey: a.orderKey, style: withFieldStyle(a.style ?? {}) }, async ({ clientId, style }) => {
     await loadScript(paypalCardPaySdkUrl(clientId), PAYPAL_CARD_PAY_NAMESPACE, { 'data-namespace': PAYPAL_CARD_PAY_NAMESPACE })
     const sdk = (window as unknown as Record<string, CardPaySdk | undefined>)[PAYPAL_CARD_PAY_NAMESPACE]
-    return (
-      sdk?.CardFields({
-        style,
-        createOrder: async () => {
-          try {
-            paying.current = await latest.current.order()
-            return paying.current.orderId
-          } catch (err) {
-            startError.current = err
-            throw err
-          }
-        },
-        onApprove: async ({ orderID }) => {
-          outcome.current = 'capturing'
-          const o = await captureOutcome(latest.current.capture, orderID)
-          outcome.current = o === 'declined' ? 'declined' : o === 'failed' && a.failedIsDecline ? 'failed' : 'paid'
-        },
-        onError: (err) => console.error('payments: PayPal card fields:', err),
-      }) ?? null
-    )
+    return sdk?.CardFields({ style, ...cardPayCallbacks(press, latest, a.failedIsDecline ?? false) }) ?? null
   })
 
   const submit = () =>
@@ -385,33 +361,64 @@ function useCardPayment(a: {
       const cf = fields.current
       if (!cf || doneRef.current) return
       setError(null)
-      outcome.current = null
-      startError.current = null
-      paying.current = null
-      try {
-        await cf.submit()
-      } catch (err) {
-        // Refused before any capture (a mistyped card, 3-D Secure failed, the app's start refused): nothing was charged.
-        if (outcome.current === null) {
-          if (startError.current) return setError(payerMessage(startError.current, 'The payment couldn’t be started. Please try again.'))
-          console.warn('payments: PayPal card fields refused the card:', err)
-          return setError(CARD_REFUSED)
-        }
-      }
-      if (outcome.current === 'declined') return setError('The card was declined. Try another card.')
-      if (outcome.current === 'failed') return setError(PAYMENT_FAILED)
-      // Set by createOrder and onApprove during submit, which TypeScript can't see from here. PayPal may report a
-      // failed createOrder to onError and resolve submit, so no capture yet means nothing was paid.
-      const order = paying.current as CardOrder | null
-      if (outcome.current === null || !order) {
-        return setError(startError.current ? payerMessage(startError.current, 'The payment couldn’t be started. Please try again.') : CARD_REFUSED)
-      }
+      press.current = newPress()
+      const threw = await cf.submit().then(
+        () => null,
+        (err: unknown) => ({ err }),
+      )
+      const ended = pressEnded(press.current, threw)
+      if ('error' in ended) return setError(ended.error)
       doneRef.current = true
       setDone(true)
-      navigateTo(latest.current.navigate, order.returnUrl)
+      navigateTo(latest.current.navigate, ended.paid.returnUrl)
     })
 
   return { boxes, load, error, busy: busy || done, submit }
+}
+
+/**
+ * What one press of the card fields has come to, written by PayPal's callbacks during submit. outcome null: no capture
+ * asked for yet; capturing: asked, no answer (yet). startError: what the app's start threw (said as it is), as PayPal
+ * only reports it as a failed submit. paying: the order the press paid, for its return page.
+ */
+type CardPress = { outcome: 'capturing' | 'paid' | 'declined' | 'failed' | null; startError: unknown; paying: CardOrder | null }
+const newPress = (): CardPress => ({ outcome: null, startError: null, paying: null })
+
+/** PayPal's Card Fields callbacks for paying an order: they make the order at the press and capture it on approval. */
+function cardPayCallbacks(press: RefObject<CardPress>, latest: RefObject<{ capture: Capture; order: () => Promise<CardOrder> }>, failedIsDecline: boolean) {
+  return {
+    createOrder: async () => {
+      try {
+        press.current.paying = await latest.current.order()
+        return press.current.paying.orderId
+      } catch (err) {
+        press.current.startError = err
+        throw err
+      }
+    },
+    onApprove: async ({ orderID }: { orderID: string }) => {
+      press.current.outcome = 'capturing'
+      const o = await captureOutcome(latest.current.capture, orderID)
+      press.current.outcome = o === 'declined' ? 'declined' : o === 'failed' && failedIsDecline ? 'failed' : 'paid'
+    },
+    onError: (err: unknown) => console.error('payments: PayPal card fields:', err),
+  }
+}
+
+/** A press once submit settled (`threw`: it threw): a sentence to say under the fields, or the order to go to the return page of. */
+function pressEnded(p: CardPress, threw: { err: unknown } | null): { error: string } | { paid: CardOrder } {
+  const startFailed = () => payerMessage(p.startError, 'The payment couldn’t be started. Please try again.')
+  // Refused before any capture (a mistyped card, 3-D Secure failed, the app's start refused): nothing was charged.
+  if (threw && p.outcome === null) {
+    if (p.startError) return { error: startFailed() }
+    console.warn('payments: PayPal card fields refused the card:', threw.err)
+    return { error: CARD_REFUSED }
+  }
+  if (p.outcome === 'declined') return { error: 'The card was declined. Try another card.' }
+  if (p.outcome === 'failed') return { error: PAYMENT_FAILED }
+  // PayPal may report a failed createOrder to onError and resolve submit, so no capture yet means nothing was paid.
+  if (p.outcome === null || !p.paying) return { error: p.startError ? startFailed() : CARD_REFUSED }
+  return { paid: p.paying }
 }
 
 /**
