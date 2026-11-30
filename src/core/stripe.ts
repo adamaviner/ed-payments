@@ -6,6 +6,7 @@
 // chosen with `allowed_payment_method_types`, which only offers methods enabled in the Dashboard.
 import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES, type SavedMethodType } from './savedMethods.js'
 import { ProcessorError, type Fetch, type Method } from './types.js'
+import { refundKey } from './keys.js'
 
 export * from './savedMethods.js'
 
@@ -363,13 +364,12 @@ export const stripe = {
       'POST',
       '/v1/refunds',
       { payment_intent: r.paymentIntent, amount: r.amountCents, metadata: { app: r.app, refundId: r.refundId } },
-      { idempotencyKey: `refund-${r.refundId}`, ...o },
+      { idempotencyKey: refundKey(r.refundId, 0), ...o },
     ),
   retrieveRefund: (keys: Keys, id: string, o: StripeCallOptions) => stripeCall<StripeRefund>(keys, 'GET', `/v1/refunds/${encodeURIComponent(id)}`, undefined, o),
   /** Created at or after `sinceSec`, newest first, 100 a page. */
   listSessions: (keys: Keys, sinceSec: number, startingAfter: string | undefined, o: StripeCallOptions) =>
     stripeCall<StripeList<StripeSession>>(keys, 'GET', '/v1/checkout/sessions', { limit: 100, created: { gte: sinceSec }, starting_after: startingAfter }, o),
-  /** Every refund of one PaymentIntent (up to 100). */
   /** Every refund of a PaymentIntent, all pages. */
   refundsOf: async (keys: Keys, paymentIntent: string, o: StripeCallOptions): Promise<{ data: StripeRefund[] }> => ({
     data: await allPages((after) => stripeCall<StripeList<StripeRefund>>(keys, 'GET', '/v1/refunds', { payment_intent: paymentIntent, limit: 100, starting_after: after }, o)),

@@ -6,7 +6,8 @@ import { paypal } from '../core/paypal.js'
 import { stripe } from '../core/stripe.js'
 import { ProcessorError, tagFor, type Processor } from '../core/types.js'
 import type { Payments, RefundView, RunActionCtx } from './index.js'
-import { errorText, paypalRefundState, refundKey, stripeRefundState, type RefundState } from './util.js'
+import { errorText, paypalRefundState, stripeRefundState, type RefundState } from './util.js'
+import { refundKey } from '../core/keys.js'
 
 /**
  * Sends a refund through the processor, keyed by the refund id (see pushRefund), so it is never made

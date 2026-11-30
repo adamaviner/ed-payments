@@ -103,7 +103,8 @@ export type {
 export * from './validators.js'
 export { fromEnv, isLive, stripeProblems, paypalProblems, type KeySource, type Problem } from './env.js'
 export { PAYPAL_LIVE_API, PAYPAL_SANDBOX_API }
-export { errorText, PAYPAL_DECLINED, refundKey } from './util.js'
+export { errorText, PAYPAL_DECLINED } from './util.js'
+export { refundKey } from '../core/keys.js'
 
 // The smallest ctx each method needs, typed so query, mutation, action and HTTP action ctxs all fit.
 type RunQuery = <Q extends FunctionReference<'query', 'public' | 'internal'>>(query: Q, args: FunctionArgs<Q>) => Promise<FunctionReturnType<Q>>

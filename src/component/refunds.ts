@@ -7,6 +7,7 @@ import type { Doc, Id } from './_generated/dataModel.js'
 import { mutation, query, type MutationCtx } from './_generated/server.js'
 import { COMMITTED_REFUND, loadCheckout, notifyHost, openIssue, refundViewOf, refundView, refundsOf } from './lib.js'
 import { dollars } from '../core/money.js'
+import { refundKey } from '../core/keys.js'
 import { hostData as hostDataValidator, processor } from './schema.js'
 
 async function loadRefund(ctx: MutationCtx, id: string): Promise<Doc<'refunds'>> {
@@ -145,7 +146,7 @@ export const begin = mutation({
     // repeat can never refund twice.
     const attempts = (r.attempts ?? 0) + (r.status === 'failed' ? 1 : 0)
     await ctx.db.patch(r._id, { status: 'sending', error: undefined, attempts, updatedAt: now, approvedBy: r.approvedBy ?? (r.status === 'requested' ? by : undefined) })
-    const key = attempts ? `refund-${r._id}-${attempts}` : `refund-${r._id}`
+    const key = refundKey(r._id, attempts)
     return { state: 'send' as const, refundId: r._id, key, checkoutId: c._id, app: c.app, processor: c.processor, paymentRef: c.paymentRef, amountCents: r.amountCents }
   },
 })
