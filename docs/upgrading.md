@@ -2,7 +2,7 @@
 
 What changed in each release, and what an app that uses the library has to do about it. Newest first.
 
-## Unreleased
+## v0.12.0
 
 Breaking for hosts, in short: refusals the payer reads must be `ConvexError` / `refuse()`; a Stripe method saved outside the
 library must be recorded once before it is charged; host tests need a PayPal webhook id of only letters and digits.
