@@ -6,7 +6,8 @@ The functions of each entry point. Set-up is in the [README](../README.md) ("Ado
 
 `definePayments(components.payments, options).withCallbacks(wiring)` → `payments`. Options: `app`,
 `context` (a validator), `stripe`, `paypal` (`fromEnv.stripe()` / `.paypal()`), `siteUrl` (default
-`SITE_URL`), `fees`, `limits`, `brandName`, `fetch` (tests). Wiring: `on` (all seven callbacks),
+`SITE_URL`), `fees`, `cardProcessors` (the processors that may take a new card, default both: quote never picks
+another for a card, and a card start or PayPal card save on another is refused), `limits`, `brandName`, `fetch` (tests). Wiring: `on` (all seven callbacks),
 `authorize.admin`, `worker`.
 
 | Method                                                                                                | From                     | Does                                                                                                                                                                                                                                                                                                                  |
@@ -32,11 +33,12 @@ The functions of each entry point. Set-up is in the [README](../README.md) ("Ado
 | `retryOnSession(ctx, { checkoutId })`                                                                 | action                   | `{ checkoutId, clientSecret }` for the buyer to pay after a decline; call it on submit, from `StripeRetryPayment`'s `createPayment`. Rate-limited.                                                                                                                                                                    |
 | `completeReturn(ctx, { processor, token })`                                                           | action                   | Settles if the processor says so; `{ checkoutId, ref, purpose, status }` or null.                                                                                                                                                                                                                                     |
 | `status` / `get`, `forRef`, `byPaymentRef`, `list`, `refundable`                                      | query                    | Checkouts (`refundable` is paged and indexed).                                                                                                                                                                                                                                                                        |
+| `forRefPrefix(ctx, { type, prefix, paginationOpts })`                                                 | query                    | This app's checkouts whose ref is of `type` with an id starting with `prefix`, paged: an index range in ref id order, not by time.                                                                                                                                                                                    |
 | `requestRefund`, `approveRefund`, `markRefundedManually`, `dismissRefund`, `sendRefund`               | mutation/action          | The ledger; `by` is recorded.                                                                                                                                                                                                                                                                                         |
 | `openRefunds`, `refundsFor`, `refund`, `issues`, `openIssueCount`, `resolveIssue`                     | query/mutation           | Refunds and issues.                                                                                                                                                                                                                                                                                                   |
 | `paypalHistory(ctx, { email, start, end })`                                                           | action                   | The PayPal account's whole history (not only this library's) with that address as the other party, newest first; `truncated` when a month had more than it reads.                                                                                                                                                     |
 | `registerRoutes(http, { onUnhandledStripeEvent })`, `registerCrons(crons)`                            | –                        | Routes (when keys exist; start-up checks) and crons.                                                                                                                                                                                                                                                                  |
-| `worker()`, `adminApi({ skipApproval })`, `publicApi()`                                               | –                        | Functions for the app to export (see step 4).                                                                                                                                                                                                                                                                         |
+| `worker()`, `adminApi({ skipApproval })`, `publicApi()`                                               | –                        | Functions for the app to export (see step 4). `publicApi()`: `completeReturn`, `cancelCheckout`, `quoteInputs`, `paypalClientId` (PayPal's public client id, or null).                                                                                                                                                |
 | `sweep`, `reconcile`, `cleanup`, `issuesDigest`                                                       | action/mutation          | The upkeep the crons run.                                                                                                                                                                                                                                                                                             |
 | `args.paid` … `args.issues`, `paidReturns`                                                            | –                        | Callback validators with the app's context (also `callbackArgs(validator)`, and untyped `paidArgs`…).                                                                                                                                                                                                                 |
 
@@ -62,6 +64,13 @@ checkout moved on from are kept 30 days, so PayPal is never asked about a token)
 new order. That covers a card declined in Card Fields (PayPal answers the capture 201 with the order `COMPLETED` and its capture
 `DECLINED`, then takes no other card on that order), `ORDER_ALREADY_CAPTURED` with nothing paid, `MAX_NUMBER_OF_PAYMENT_ATTEMPTS_EXCEEDED`,
 `ORDER_EXPIRED`, `ORDER_COMPLETED_OR_VOIDED` with the order unpaid, and an order that is gone.
+
+**`NewRef`: a ref per attempt.** For a thing paid many times over (an offering with several units), `ref` may be
+`{ type, prefix }` on `start` and `startOnPage`. With `replaces` naming a checkout that is this app's, of that type, with
+an id starting with `prefix`, for the same `purpose` and payer email (trimmed, any case), the press takes that checkout's
+ref, so the presses of one attempt stay one thing. Otherwise the ref is new (`prefix` and a random part) and `replaces`
+is dropped: a checkout id that isn't this payer's attempt is left alone, never closed or shared, and the payer can still
+pay (a changed email starts afresh rather than being refused). `forRefPrefix` lists them.
 
 **One payment per thing.** A thing is this app's `ref` with its `purpose`, and it is paid once. `start` and
 `startScheduleCheckout` (every `ui`, `startOnPage` included) without `replaces` look at the thing's checkouts first, in the
@@ -121,7 +130,7 @@ the wire code (`stripe.*`, `paypal.*`, signatures, parsers) and `STRIPE_EVENTS` 
 
 `OnPagePayment`, `StripeOnPagePayment`, `PaypalOnPagePayment`, `PaypalButtons`, `StripeEmbeddedCheckout`, `PaypalCardPayment`, `PaypalCardFields`,
 `PaypalSaveButton`, `StripeSaveMethod`, `StripeRetryPayment`, `useStripeSetupReturn`, `useCheckoutReturn`, `checkoutReturnToken`,
-`usePageTheme`, `PaymentsAdminPage` and helpers; see
+`usePageTheme`, `PaymentsAdminPage` and helpers (`RetryStarted`, the retry start's answer, is also exported from `@earthdance/payments` for server code); see
 "The React package" in the [README](../README.md#the-react-package-earthdancepaymentsreact).
 
 ## `@earthdance/payments/test`

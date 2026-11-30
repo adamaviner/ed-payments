@@ -5,11 +5,10 @@
 // replaces, so a press after a decline pays the same attempt. The fields take the page's colours.
 import { dollars } from '@earthdance/payments/core'
 import { OnPagePayment, usePageTheme, type OnPageQuote, type PageColors } from '@earthdance/payments/react'
-import { useAction } from 'convex/react'
+import { useAction, useQuery } from 'convex/react'
 import { api } from '../convex/_generated/api.js'
 
 const STRIPE_PUBLISHABLE_KEY = 'pk_test_example'
-const PAYPAL_CLIENT_ID = 'example-paypal-client-id'
 const MONTHLY_CENTS = 1500
 const COLORS: PageColors = { background: '--background', text: '--foreground', mutedText: '--muted-foreground', primary: '--primary', danger: '--destructive', border: '--input', radius: '--radius' }
 
@@ -17,13 +16,15 @@ export function JoinOnPage({ name, email }: { name: string; email: string }) {
   const theme = usePageTheme(COLORS)
   const startOnPage = useAction(api.membership.startOnPage)
   const startRedirect = useAction(api.membership.startRedirect)
+  // PayPal's public client id from the server (null without PayPal keys: no PayPal tab).
+  const paypalClientId = useQuery(api.payments.paypalClientId) ?? undefined
   // From the tab's quote: the total the press sends to the server as shown, so the button says what is charged.
   const label = ({ totalCents }: OnPageQuote) => `Pay ${dollars(totalCents)} and join`
   const note = 'Charged every month until you cancel.'
   return (
     <OnPagePayment
       stripePublishableKey={STRIPE_PUBLISHABLE_KEY}
-      paypalClientId={PAYPAL_CLIENT_ID}
+      paypalClientId={paypalClientId}
       completeReturn={api.payments.completeReturn}
       quoteInputs={api.payments.quoteInputs}
       tabs={[

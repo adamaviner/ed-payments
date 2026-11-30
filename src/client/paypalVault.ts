@@ -64,6 +64,7 @@ export async function setupPaypalMethod(
   ctx: RunActionCtx,
   a: { owner: Ref; payer: Payer; kind: 'card' | 'paypal'; description?: string; recurring?: boolean; limitKey?: string },
 ): Promise<{ setupTokenId: string; clientId: string }> {
+  if (a.kind === 'card' && !p.takesCards('paypal')) throw new ConvexError('PayPal doesn’t take cards here.')
   const keys = p.paypalKeys()
   await p.takeLimits(ctx, 'setup', a.payer.email, 1, a.limitKey)
   const customerId = (await ctx.runQuery(p.component.customers.paypalCustomer, { app: p.app, owner: a.owner })) ?? undefined

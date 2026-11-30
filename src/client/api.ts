@@ -64,6 +64,11 @@ export function publicApi<C extends GenericValidator>(p: Payments<C>) {
      */
     quoteInputs: queryGeneric({ args: {}, handler: async (): Promise<QuoteInputs> => p.quoteInputs() }),
     /**
+     * The PayPal REST app's client id (public: PayPal's script is loaded with it in every payer's browser), for
+     * OnPagePayment's `paypalClientId`; null when this deployment has no PayPal keys. No rate limit, as for quoteInputs.
+     */
+    paypalClientId: queryGeneric({ args: {}, handler: async (): Promise<string | null> => p.options.paypal?.()?.clientId || null }),
+    /**
      * The page the buyer comes back to: `token` is Stripe's session_id (or payment_intent) or PayPal's
      * token. Settles the checkout if the processor says it's paid and the webhook hasn't arrived;
      * safe to reload. Says only how it stands, nothing about the payer. PayPal's buttons on the app's

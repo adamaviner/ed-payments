@@ -4,7 +4,7 @@ import { ConvexError } from 'convex/values'
 import { getOrderOrNull, orderCapture } from '../core/paypal.js'
 import { stripe } from '../core/stripe.js'
 import { ProcessorError, type Method, type Payer, type Processor, type Ref } from '../core/types.js'
-import type { Checkout, CheckoutStatus, OnPagePayment, Payments, RunActionCtx, StartArgs } from './index.js'
+import type { Checkout, CheckoutStatus, NewRef, OnPagePayment, Payments, RunActionCtx, StartArgs } from './index.js'
 import { REUSABLE_INTENT, settleIntent } from './saved.js'
 import { createPaypalOrder, paypalPayment, startPaypal, startStripe } from './hosted.js'
 import { cancel } from './hostedReturn.js'
@@ -34,6 +34,21 @@ export async function reorder(p: Payments, ctx: RunActionCtx, c: Checkout): Prom
   )
   const r = await ctx.runMutation(p.component.checkouts.reorder, { id: c.id, processorCheckoutId: order.id, now: Date.now() })
   return r.outcome === 'reordered' ? order.id : null
+}
+
+/**
+ * @internal The ref a start pays under (see NewRef). A replaced checkout that isn't the same attempt (another payer's
+ * id, another thing, a changed email) gets a new ref rather than a refusal: the payer can still pay, and that checkout,
+ * whoever's it is, is left alone (`replaces` is dropped), so a guessed id can neither close nor share another's attempt.
+ */
+export async function resolveRef<A extends { ref: Ref | NewRef; purpose: string; payer: Payer; replaces?: string }>(p: Payments, ctx: RunActionCtx, a: A): Promise<A & { ref: Ref }> {
+  if (!('prefix' in a.ref)) return { ...a, ref: a.ref }
+  const { type, prefix } = a.ref
+  if (!type || !prefix || prefix.length > 200) throw new Error('A NewRef needs a type and a prefix of at most 200 characters.')
+  const c = a.replaces && a.replaces.length <= 255 ? await ctx.runQuery(p.component.checkouts.get, { id: a.replaces }) : null
+  const email = (x: string) => x.trim().toLowerCase()
+  const same = c && c.app === p.app && c.ref.type === type && c.ref.id.startsWith(prefix) && c.purpose === a.purpose && email(c.payer.email) === email(a.payer.email)
+  return same ? { ...a, ref: c.ref } : { ...a, ref: { type, id: prefix + crypto.randomUUID() }, replaces: undefined }
 }
 
 export const PAID_SENTENCE = { paid: 'This is already paid.', processing: 'A payment for this is already on its way.' } as const

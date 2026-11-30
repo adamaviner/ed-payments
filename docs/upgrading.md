@@ -2,6 +2,28 @@
 
 What changed in each release, and what an app that uses the library has to do about it. Newest first.
 
+## Unreleased
+
+Not breaking; new options for apps.
+
+- **`ref: { type, prefix }`** (`NewRef`, on `start` and `startOnPage`): the library takes the ref of the checkout
+  `replaces` names when it is the same payer's (same email) attempt for this type, prefix and purpose, and otherwise makes
+  a new one (`prefix` and a random part), leaving the named checkout alone. Drop an app's own "same attempt" lookup
+  (ed-market's `refFor`) and pass `ref: { type: 'offering', prefix: `${offeringId}:` }`, the same id shape as before.
+- **`forRefPrefix(ctx, { type, prefix, paginationOpts })`:** this app's checkouts of a ref type whose id starts with
+  `prefix`, paged, an index range (in ref id order, not by time). Use it instead of scanning `list` for refs made
+  one per payment (ed-market's test page).
+- **`cardProcessors`** (an option of `definePayments`, default both): the processors that may take a new card.
+  `quote`, `cardProcessorFor` and `quoteInputs` (so `OnPagePayment`) never pick another for a card, and a card start or a
+  PayPal card saved for later on another is refused ("PayPal doesn’t take cards here."). PayPal accounts, bank accounts,
+  saved methods and retries are not affected. Replaces an app's own refusal after the quote (ed-market's
+  `PROFIT_SHARE_ENABLED` check).
+- **`publicApi().paypalClientId`:** PayPal's public client id (null without PayPal keys), for `OnPagePayment`'s
+  `paypalClientId`; export it and drop the app's own query.
+- **`RetryStarted`** is exported from `@earthdance/payments` too (the React package re-exports the same type): type a
+  server-side retry action with it rather than importing it from `@earthdance/payments/react`.
+- Cards only on `OnPagePayment`'s card tab, without Link and its bank offers, is `link={false}` (v0.12.1).
+
 ## v0.13.1
 
 Not breaking; nothing to do.

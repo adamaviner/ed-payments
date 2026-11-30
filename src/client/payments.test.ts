@@ -685,6 +685,7 @@ describe('on-page payments (made at the payer’s press on the app’s own form)
       context?: { buyer?: string; paid?: { refuse: string } }
       returnPath?: string
       limitKey?: string
+      refPrefix?: string
     },
   ) => t.action(api.shop.buyOnPage, a)
   const intentsMade = () => stripe.calls.filter((x) => x.method === 'POST' && x.path === '/v1/payment_intents')
@@ -881,6 +882,42 @@ describe('on-page payments (made at the payer’s press on the app’s own form)
       expect((await status(last.checkoutId)).status).toBe('abandoned')
       last = next
     }
+  })
+
+  test('NewRef: a press replacing the same payer’s checkout for the same prefix and purpose keeps its ref; otherwise a new ref, the named checkout left alone', async () => {
+    const { t, status, later } = setup()
+    const press = async (a: { amountCents?: number; replaces?: string; email?: string; refPrefix?: string; purpose?: string }) => {
+      later(MIN)
+      const started = await onPage(t, { processor: 'stripe', method: 'card', refPrefix: 'o1:', limitKey: `k${Date.now()}`, ...a })
+      return { ...started, c: await status(started.checkoutId) }
+    }
+    const first = await press({})
+    expect(first.c.ref).toEqual({ type: 'offering', id: expect.stringMatching(/^o1:.{8,}/) })
+    const changed = await press({ amountCents: 3000, replaces: first.checkoutId, email: ' ANA@example.org ' })
+    expect(changed.c.ref).toEqual(first.c.ref)
+    expect((await status(first.checkoutId)).status).toBe('abandoned')
+    const again = await press({ amountCents: 3000, replaces: changed.checkoutId, email: 'ANA@example.org' })
+    expect(again).toMatchObject({ checkoutId: changed.checkoutId, reused: true })
+    for (const other of [{ email: 'bo@example.org' }, { refPrefix: 'o2:' }, { purpose: 'deposit' }]) {
+      const fresh = await press({ amountCents: 3000, replaces: changed.checkoutId, ...other })
+      expect(fresh.c.ref.id).not.toBe(changed.c.ref.id)
+      expect(fresh.c.ref.id.startsWith(other.refPrefix ?? 'o1:')).toBe(true)
+      expect((await status(changed.checkoutId)).status).toBe('pending')
+    }
+    const unrelated = await press({ amountCents: 3000 })
+    expect(unrelated.c.ref.id).not.toBe(changed.c.ref.id)
+    expect((await status(changed.checkoutId)).status).toBe('pending')
+  })
+
+  test('NewRef with startOnPage: switching a one-off to monthly keeps the attempt’s ref', async () => {
+    const { t, status } = setup()
+    const oneOff = await t.action(api.give.onPage, { processor: 'stripe', method: 'card', refPrefix: 'd1:' })
+    const ref = (await status(oneOff.checkoutId)).ref
+    expect(ref.id).toMatch(/^d1:/)
+    const monthly = await t.action(api.give.onPage, { processor: 'stripe', method: 'card', refPrefix: 'd1:', monthly: true, replaces: oneOff.checkoutId })
+    expect(monthly.scheduleId).toBeTruthy()
+    expect((await status(monthly.checkoutId)).ref).toEqual(ref)
+    expect((await status(oneOff.checkoutId)).status).toBe('abandoned')
   })
 
   test('replaces is rate-limited before Stripe is asked', async () => {
@@ -1582,5 +1619,22 @@ describe('one payment per thing, late money', () => {
     await post('/stripe/webhook', await stripe.pay(a.sessionId))
     expect(await status(a.checkoutId)).toMatchObject({ status: 'refund_needed', lastError: 'This was already paid by another payment.' })
     expect(await calls('onPaid')).toHaveLength(1)
+  })
+})
+
+describe('forRefPrefix', () => {
+  test('lists this app’s checkouts of a ref type whose id starts with the prefix, a page at a time', async () => {
+    const { t } = setup()
+    const now = Date.now()
+    const made = Object.fromEntries(await Promise.all((['a1:x', 'a1:y', 'a10:z', 'b1:x'] as const).map(async (refId) => [refId, await t.mutation(api.host.create, { refId, now })] as const)))
+    await t.mutation(api.host.create, { refId: 'a1:other-app', appTag: 'other', now })
+    const first = await t.query(api.shop.byPrefix, { type: 'offering', prefix: 'a1:', numItems: 1, cursor: null })
+    expect(first.page.map((c) => c.id)).toEqual([made['a1:x']])
+    const second = await t.query(api.shop.byPrefix, { type: 'offering', prefix: 'a1:', numItems: 5, cursor: first.continueCursor })
+    expect(second.page.map((c) => c.id)).toEqual([made['a1:y']])
+    expect(second.isDone).toBe(true)
+    const a1 = await t.query(api.shop.byPrefix, { type: 'offering', prefix: 'a1', numItems: 10, cursor: null })
+    expect(a1.page.map((c) => c.ref.id)).toEqual(['a10:z', 'a1:x', 'a1:y'])
+    expect((await t.query(api.shop.byPrefix, { type: 'bid', prefix: 'a1:', numItems: 10, cursor: null })).page).toEqual([])
   })
 })

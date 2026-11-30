@@ -137,6 +137,13 @@ export interface PaymentsOptions<C extends GenericValidator> {
   paypal?: (() => PaypalKeys | null) & { check?: () => void }
   /** Fee rates per processor and method; the defaults are Stripe's published US rates for all of them. */
   fees?: FeeRatesInput
+  /**
+   * The processors that may take a new card (default both): e.g. `['stripe']` while the app's payouts need Stripe.
+   * quote, cardProcessorFor and quoteInputs (so OnPagePayment) never pick another for a card, and a start of a card
+   * payment or a PayPal card saved for later on another is refused. PayPal accounts, bank accounts and methods
+   * already saved are not affected.
+   */
+  cardProcessors?: readonly Processor[]
   /** Limits on every public entry (starting, saving a method, retrying, the return page). false: none (tests only). */
   limits?: false | LimitOptions
   /** Shown on PayPal's page. */
@@ -213,8 +220,20 @@ export interface PaymentsWiring<T> {
   worker: WorkerRefs
 }
 
+/**
+ * A ref the library picks for a start: the ref of the checkout `replaces` names when that checkout is the same attempt
+ * (this app's, of this `type`, its id starting with `prefix`, for the same purpose and payer email), else a new one,
+ * `prefix` followed by a random part. For things paid many times over, one ref per attempt (an offering's orders:
+ * `{ type: 'offering', prefix: `${offeringId}:` }`); forRefPrefix lists them.
+ */
+export interface NewRef {
+  type: string
+  prefix: string
+}
+
 export interface StartArgs<T> {
-  ref: Ref
+  /** The thing paid for; or a NewRef, for the library to take from `replaces` or make. */
+  ref: Ref | NewRef
   /** A free word for the host, e.g. 'order'. */
   purpose: string
   /** What the buyer sees at the processor. */
@@ -307,6 +326,12 @@ export interface StartedEmbedded {
   embedded: EmbeddedPayment
 }
 
+/**
+ * What a retry of a declined charge returns: retryOnSession's answer (Stripe's client secret) or retryWithPaypal's (the
+ * order PayPal's buttons pay). Type the app's retry action with it; OnPagePayment's retry mode takes the same.
+ */
+export type RetryStarted = { checkoutId: string; clientSecret: string } | { checkoutId: string; embedded: { processor: 'paypal'; orderId: string; clientId: string; returnUrl: string } }
+
 export interface ChargeArgs<T> {
   ref: Ref
   purpose: string
@@ -337,6 +362,8 @@ export type IssueView = FunctionReturnType<ComponentApi['issues']['list']>['page
  */
 export function definePayments<C extends GenericValidator>(component: ComponentApi, options: PaymentsOptions<C>): { withCallbacks(wiring: PaymentsWiring<Infer<C>>): Payments<C> } {
   if (!/^[a-z0-9_-]+$/i.test(options.app)) throw new Error('The payments app tag must be letters, digits, - or _.')
+  const cards = options.cardProcessors
+  if (cards && (cards.length === 0 || cards.some((x) => x !== 'stripe' && x !== 'paypal'))) throw new Error('cardProcessors must name stripe, paypal or both.')
   return { withCallbacks: (wiring) => new Payments<C>(component, options, wiring) }
 }
 
@@ -381,21 +408,30 @@ export class Payments<C extends GenericValidator = GenericValidator> {
    * with the same inputs (quoteInputs, which OnPagePayment reads through publicApi().quoteInputs).
    */
   quote(a: QuoteArgs): Quote {
-    const has = this.cardProcessors()
+    const has = this.keyed()
     const needs = a.method === 'ach' ? 'stripe' : a.method === 'paypal' ? 'paypal' : null
     if (needs && has.length && !has.includes(needs)) throw new ConvexError(`${needs === 'stripe' ? 'Stripe' : 'PayPal'} isn’t set up on this deployment.`)
     const { fees, cardProcessors } = this.quoteInputs()
     return quote(a, fees, { cardProcessors })
   }
 
-  /** What quote prices with: this app's fee rates, and the processors that take a card (those with keys here; both when neither has). */
+  /**
+   * What quote prices with: this app's fee rates, and the processors that take a card (those with keys here, both when
+   * neither has, within options.cardProcessors).
+   */
   quoteInputs(): QuoteInputs {
-    const has = this.cardProcessors()
-    return { fees: this.fees, cardProcessors: has.length ? has : ['stripe', 'paypal'] }
+    const has = this.keyed()
+    const keyed: Processor[] = has.length ? has : ['stripe', 'paypal']
+    return { fees: this.fees, cardProcessors: keyed.filter((x) => this.takesCards(x)) }
+  }
+
+  /** @internal Whether options.cardProcessors lets this processor take a new card. */
+  takesCards(processor: Processor): boolean {
+    return !this.options.cardProcessors || this.options.cardProcessors.includes(processor)
   }
 
   /** The processors this deployment has keys for. */
-  private cardProcessors(): Processor[] {
+  private keyed(): Processor[] {
     return (['stripe', 'paypal'] as const).filter((x) => (x === 'stripe' ? !!this.options.stripe?.()?.secretKey : !!this.options.paypal?.()?.clientId))
   }
 
@@ -765,6 +801,14 @@ export class Payments<C extends GenericValidator = GenericValidator> {
 
   async byPaymentRef(ctx: RunQueryCtx, paymentRef: string): Promise<CheckoutView> {
     return await ctx.runQuery(this.component.checkouts.byPaymentRef, { paymentRef })
+  }
+
+  /**
+   * This app's checkouts whose ref is of `type` with an id starting with `prefix`, paginated: for refs made one per
+   * payment under a common prefix (`${ownerId}:${random}`, or NewRef's). An index range, in ref id order, not by time.
+   */
+  async forRefPrefix(ctx: RunQueryCtx, a: { type: string; prefix: string; paginationOpts: PaginationOptions }) {
+    return await ctx.runQuery(this.component.checkouts.byRefPrefix, { app: this.app, ...a })
   }
 
   /** All checkouts, newest first, paginated. */
