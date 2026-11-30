@@ -8,7 +8,7 @@
 // which is fine for a form. A value the canvas doesn't take, a missing variable or a page without a
 // canvas falls back to Stripe's own light or dark theme, so the fields are never white on a dark page.
 import { useCallback, useRef, useSyncExternalStore } from 'react'
-import type { StripeAppearance } from './stripe.js'
+import type { StripeAppearance } from './stripeElements.js'
 import type { PaypalFieldStyle } from './vault.js'
 
 /** The names of the app's CSS custom properties to read, e.g. `'--background'`. */

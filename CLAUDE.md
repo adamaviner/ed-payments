@@ -32,7 +32,7 @@ the v0.2 plan ("own all payment paths, bids included").
 
 - Facade: `src/client/index.ts` (`Payments`); hosted checkouts: starting `src/client/hosted.ts` (re-exports the rest), settling `hostedSettle.ts`, the return page and `cancel` `hostedReturn.ts`, reuse and replacing `hostedReuse.ts`; refunds `src/client/refunds.ts` + `src/component/refunds.ts`; sweep `src/client/sweep.ts`
 - On-page presses and one payment per thing (replaces, reuse, chains): `hosted.ts` `begin` + `hostedReuse.ts` `reuseOrClose` / `reopen` + `src/component/checkouts.ts` `createForRef` / `chainOf` / `closeChain`; `startOnPage` in `src/client/schedules.ts`; the picker in `src/react/onPagePayment.tsx`
-- The PayPal button (script, press, capture, decline wording) for embedded, on-page and saving: `src/react/paypalButtons.tsx`; Stripe Payment Element: `src/react/stripe.tsx` `usePaymentElement`
+- The PayPal button (script, press, capture, decline wording) for embedded, on-page and saving: `src/react/paypalButtons.tsx`; Stripe Payment Element: `src/react/usePaymentElement.ts` (mounting and in-place changes), the forms in `stripe.tsx`, Elements options and the Stripe.js types in `stripeElements.ts`, `useStripeSetupReturn` in `stripeSetupReturn.ts`
 - Quote and fees: `src/core/fees.ts`
 - Saved methods + off-session charges: `src/client/saved.ts`; PayPal vault: `src/client/paypalVault.ts`
 - Monthly schedules: `src/component/schedules.ts` (the registered functions; helpers in `scheduleView.ts` the view, `scheduleHelpers.ts` host callbacks and restart, `schedulePeriods.ts` a period's checkout, payment, failure and retry, `scheduleMethod.ts` the saved method) + `src/client/schedules.ts` (charging)

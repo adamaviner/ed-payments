@@ -4,18 +4,9 @@ import { ConvexError } from 'convex/values'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES } from '../core/savedMethods.js'
 import { forgetScripts, STRIPE_JS } from './embedded.js'
-import {
-  onPagePaymentElementsOptions,
-  retryPaymentElementsOptions,
-  saveMethodElementsOptions,
-  StripeOnPagePayment,
-  StripeRetryPayment,
-  StripeSaveMethod,
-  useStripeSetupReturn,
-  NO_AMOUNT_NOTE,
-  WRONG_PROCESSOR,
-  type StripeAppearance,
-} from './stripe.js'
+import { StripeOnPagePayment, StripeRetryPayment, StripeSaveMethod, NO_AMOUNT_NOTE, WRONG_PROCESSOR } from './stripe.js'
+import { onPagePaymentElementsOptions, retryPaymentElementsOptions, saveMethodElementsOptions, type StripeAppearance } from './stripeElements.js'
+import { useStripeSetupReturn } from './stripeSetupReturn.js'
 import type { OnPagePayment } from '../client/index.js'
 
 type StripeError = { message: string; type?: string; payment_intent?: { id: string; status: string } }
