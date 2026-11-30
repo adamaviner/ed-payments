@@ -17,10 +17,9 @@ import { payerMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import {
   billingFor,
-  ELEMENT_OPTIONS,
+  elementOptionsFor,
   methodIdOf,
   onPagePaymentElementsOptions,
-  PAYER_FIELDS,
   retryPaymentElementsOptions,
   saveMethodElementsOptions,
   type Form,
@@ -142,13 +141,18 @@ export interface StripeSaveMethodProps {
   note?: string
   /**
    * The payer's name and email from the app's own form (the same payer as setupPaymentMethod's): Stripe's fields don't
-   * ask for them again, Link's email box has the email, and they go on the method when it is saved. Without it Stripe
+   * ask for them again, Link's email box has the email (and its mobile number box the phone, if given), and they go on the method when it is saved. Without it Stripe
    * asks for what a method needs (a bank account's name and email). Giving or taking it away makes the form again; a
    * new name or email is filled in in place.
    */
   payer?: Payer
   /** Stripe's Appearance API; a new one restyles the form in place (e.g. the page switching to dark). */
   appearance?: StripeAppearance
+  /**
+   * false hides Link (Stripe's saved-details wallet, with its bank payments on the card form), as wallets.link 'never';
+   * the intents need nothing to match. Default: Link shows where Stripe offers it. Changing it makes the form again.
+   */
+  link?: boolean
   /**
    * Where Stripe sends the payer back should a method need a redirect (default: this page), with
    * ?setup_intent_client_secret= added. That page shows the outcome with useStripeSetupReturn.
@@ -158,7 +162,7 @@ export interface StripeSaveMethodProps {
 }
 
 /** Stripe's Payment Element (card or bank account) and one button that saves the method, then calls onSaved. */
-export function StripeSaveMethod({ publishableKey, methods = [], createSetupIntent, onSaved, submitLabel, disabled, note, payer, appearance, returnUrl, className }: StripeSaveMethodProps) {
+export function StripeSaveMethod({ publishableKey, methods = [], createSetupIntent, onSaved, submitLabel, disabled, note, payer, appearance, link, returnUrl, className }: StripeSaveMethodProps) {
   // A method Stripe saved whose onSaved threw: used again rather than saving another, until the fields change.
   const saved = useRef<string | null>(null)
   const element = usePaymentElement({
@@ -166,7 +170,7 @@ export function StripeSaveMethod({ publishableKey, methods = [], createSetupInte
     options: saveMethodElementsOptions(methods),
     appearance,
     onChange: () => (saved.current = null),
-    element: payer ? PAYER_FIELDS : ELEMENT_OPTIONS,
+    element: elementOptionsFor(payer, link),
     payer,
   })
   const { busy, error, press } = usePress('The payment method couldn’t be saved. Please try again.')
@@ -235,6 +239,11 @@ export interface StripeRetryPaymentProps {
   /** Stripe's Appearance API; a new one restyles the form in place. */
   appearance?: StripeAppearance
   /**
+   * false hides Link (Stripe's saved-details wallet, with its bank payments on the card form), as wallets.link 'never';
+   * the intents need nothing to match. Default: Link shows where Stripe offers it. Changing it makes the form again.
+   */
+  link?: boolean
+  /**
    * Where Stripe sends the buyer back should a method need a redirect (default: this page), with
    * ?payment_intent= added. That page shows the outcome with checkoutReturnToken and useCheckoutReturn,
    * not this form, which doesn't read the address.
@@ -258,6 +267,7 @@ export function StripeRetryPayment({
   note,
   payer,
   appearance,
+  link,
   returnUrl,
   onLoad,
   onBusy,
@@ -266,7 +276,7 @@ export function StripeRetryPayment({
   // A ref as well as state: a second press in the same tick must not pay again.
   const paidRef = useRef(false)
   const [paid, setPaid] = useState(false)
-  const element = usePaymentElement({ publishableKey, options: retryPaymentElementsOptions(amountCents), appearance, element: payer ? PAYER_FIELDS : ELEMENT_OPTIONS, payer })
+  const element = usePaymentElement({ publishableKey, options: retryPaymentElementsOptions(amountCents), appearance, element: elementOptionsFor(payer, link), payer })
   const { busy, error, press } = usePress('The payment couldn’t be started. Please try again.', () => paidRef.current)
   useReportLoad(element.load, onLoad)
   useReportBusy(busy, onBusy)
@@ -334,7 +344,7 @@ export interface StripeOnPagePaymentProps {
   saveForLater?: boolean
   /**
    * The payer's name and email from the app's own form: Stripe's fields don't ask for them again, Link's email box has the
-   * email, and they go on the payment method when it is confirmed. Without it Stripe asks for what a method needs (a bank
+   * email (and its mobile number box the phone, if given), and they go on the payment method when it is confirmed. Without it Stripe asks for what a method needs (a bank
    * account's name and email). A new name or email is filled in in place.
    */
   payer?: Payer
@@ -356,6 +366,11 @@ export interface StripeOnPagePaymentProps {
   note?: string
   /** Stripe's Appearance API (usePageTheme's stripe); a new one restyles the form in place. */
   appearance?: StripeAppearance
+  /**
+   * false hides Link (Stripe's saved-details wallet, with its bank payments on the card form), as wallets.link 'never';
+   * the intents need nothing to match. Default: Link shows where Stripe offers it. Changing it makes the form again.
+   */
+  link?: boolean
   /** How Stripe.js and the form are loading ('slow' or 'failed': offer the processor's own page, as OnPagePayment does). */
   onLoad?: (load: Load) => void
   /** True while a press is under way (OnPagePayment holds its tabs then). */
@@ -402,6 +417,7 @@ export function StripeOnPagePayment({
   disabled,
   note,
   appearance,
+  link,
   onLoad,
   onBusy,
   className,
@@ -413,7 +429,7 @@ export function StripeOnPagePayment({
     publishableKey,
     options: onPagePaymentElementsOptions(amountCents, { saveForLater, methods }),
     appearance,
-    element: payer ? PAYER_FIELDS : ELEMENT_OPTIONS,
+    element: elementOptionsFor(payer, link),
     payer,
     inPlace: true,
     hold: busy,

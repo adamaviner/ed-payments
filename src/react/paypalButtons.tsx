@@ -7,7 +7,7 @@
 import { useAction } from 'convex/react'
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import type { EmbeddedPayment } from '../client/index.js'
-import { Fallback, loadScript, paypalSdkUrl, useReportLoad, useSlow, type Load } from './embedded.js'
+import { Fallback, loadScript, paypalSdkUrl, useReportBusy, useReportLoad, useSlow, type Load } from './embedded.js'
 import { payerMessage } from './errors.js'
 import { navigateTo, useLatest } from './hooks.js'
 import type { CompleteReturnRef } from './types.js'
@@ -67,6 +67,8 @@ interface PaypalButtonProps {
   approve: (id: string, actions: ApproveActions, say: (note: string) => void) => Promise<void>
   /** A press is refused while this says so (as while disabled), e.g. once paid. */
   refused?: () => boolean
+  /** True from a press the page let through (its create) until it ends: create threw, PayPal's window closed or erred, or approve settled. */
+  onPress?: (pressing: boolean) => void
   /** Only PayPal's own button, not its "Debit or Credit Card" as well. */
   paypalOnly: boolean
   style: PaypalButtonStyle
@@ -149,6 +151,7 @@ function pressCallbacks(latest: RefObject<PaypalButtonProps>, say: (note: string
   let pressFailed: { refused: true } | { said: string } | null = null
   // Set while PayPal restarts after a decline: its restart may ask for the order again, and the note under the button stays.
   let restarting = false
+  const pressing = (now: boolean) => latest.current.onPress?.(now)
   const create = async () => {
     pressFailed = null
     if (latest.current.disabled || latest.current.refused?.()) {
@@ -157,11 +160,13 @@ function pressCallbacks(latest: RefObject<PaypalButtonProps>, say: (note: string
     }
     if (!restarting) say(null)
     restarting = false
+    pressing(true)
     try {
       return await latest.current.create()
     } catch (err) {
       pressFailed = { said: payerMessage(err, latest.current.words.startFailed) }
       say(pressFailed.said)
+      pressing(false)
       throw err
     }
   }
@@ -176,14 +181,22 @@ function pressCallbacks(latest: RefObject<PaypalButtonProps>, say: (note: string
           return restart().finally(() => (restarting = false))
         }
       : undefined
-    await latest.current.approve((makes === 'order' ? data.orderID : data.vaultSetupToken) ?? '', { restart: restartKeepingNote }, say)
+    pressing(true)
+    try {
+      await latest.current.approve((makes === 'order' ? data.orderID : data.vaultSetupToken) ?? '', { restart: restartKeepingNote }, say)
+    } finally {
+      pressing(false)
+    }
   }
   const onCancel = () => {
     restarting = false
     say(null)
+    pressing(false)
   }
   const onError = (err: unknown) => {
     restarting = false
+    // A press the page refused (one under way already) leaves that one's press as it is.
+    if (!(pressFailed && 'refused' in pressFailed)) pressing(false)
     if (!pressFailed) {
       console.warn('payments: PayPal’s button:', err)
       say(latest.current.words.problem)
@@ -239,7 +252,7 @@ export function PaypalCaptureButton(a: {
   style?: PaypalButtonStyle
   note?: string
   onLoad?: (load: Load) => void
-  /** True while a payment PayPal approved is being captured (OnPagePayment holds its tabs then). */
+  /** True from a press (the order made, PayPal's window, the capture) until it ends (OnPagePayment holds its tabs then). */
   onBusy?: (busy: boolean) => void
   onFallback?: () => void
   className?: string
@@ -250,11 +263,11 @@ export function PaypalCaptureButton(a: {
   // A ref as well as state: a press between the approval and the capture's answer must start nothing.
   const capturing = useRef(false)
   const [paying, setPaying] = useState(false)
-  const latestBusy = useLatest(a.onBusy)
+  const [pressing, setPressing] = useState(false)
+  useReportBusy(pressing || paying, a.onBusy)
   const busy = (now: boolean) => {
     capturing.current = now
     setPaying(now)
-    latestBusy.current?.(now)
   }
   const pressed = useRef<PaypalOrder | null>(null)
   const made = typeof a.order === 'function' ? null : a.order
@@ -291,6 +304,7 @@ export function PaypalCaptureButton(a: {
         if (paid) navigateTo(a.navigate, paid.returnUrl)
       }}
       refused={() => done.current || capturing.current}
+      onPress={setPressing}
       paypalOnly={a.paypalOnly}
       style={{ layout: 'vertical', shape: 'rect', color: 'gold', label: 'paypal', ...a.style }}
       words={PAYING}
