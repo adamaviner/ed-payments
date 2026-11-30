@@ -40,20 +40,18 @@ import {
   type QuoteArgs,
   type QuoteInputs,
 } from '../core/fees.js'
-import { PAYPAL_LIVE_API, PAYPAL_SANDBOX_API, paypalToken, paypalTokenOf, type PaypalKeys, type PaypalOrder } from '../core/paypal.js'
-import type { StripeKeys, StripeSession } from '../core/stripe.js'
-import { METHOD_NOT_SAVED, METHOD_REMOVED } from '../core/declines.js'
+import { PAYPAL_LIVE_API, PAYPAL_SANDBOX_API, paypalToken, type PaypalKeys } from '../core/paypal.js'
+import type { StripeKeys } from '../core/stripe.js'
 import { accountFingerprint, decryptToken, encryptToken } from '../core/tokenCrypt.js'
 import { ProcessorError, type Fetch, type Method, type Payer, type Processor, type Ref, type SavedMethodKind } from '../core/types.js'
 import { adminApi, publicApi, worker, type AdminApiOptions } from './api.js'
 import { mismatch } from './context.js'
 import { paypalHistory, type PaypalHistory, type PaypalHistoryArgs, type PaypalHistoryLine } from './paypalHistory.js'
 import { reconcile, type ReconcileResult } from './reconcile.js'
-import { chargeNow, removeSavedMethod, retryOnSession, retryWithPaypal, savedMethods, setupPaymentMethod, verifyMethodOwner, type SavedMethod, type VerifiedMethod } from './saved.js'
+import { removeSavedMethod, retryOnSession, retryWithPaypal, savedMethods, setupPaymentMethod, verifyMethodOwner, type SavedMethod, type VerifiedMethod } from './saved.js'
 import { savePaypalMethod, setupPaypalMethod } from './paypalVault.js'
 import {
   changeScheduleMethod,
-  runSchedules,
   startOnPage,
   startSchedule,
   startScheduleCheckout,
@@ -63,7 +61,7 @@ import {
   type StartScheduleArgs,
   type StartScheduleCheckoutArgs,
 } from './schedules.js'
-import { cleanPayer, type Shown } from './util.js'
+import type { Shown } from './util.js'
 import {
   callbackArgs,
   paidReturns,
@@ -81,6 +79,7 @@ import {
 } from './validators.js'
 import { handlePaypalWebhook, handleStripeWebhook, type UnhandledStripeEvent } from './webhooks.js'
 import * as hosted from './hosted.js'
+import { chargeOffSession } from './offSession.js'
 import * as refunds from './refunds.js'
 import * as sweep from './sweep.js'
 
@@ -327,9 +326,6 @@ export interface ChargeArgs<T> {
   stripeCustomerId?: string
 }
 
-/** Where an off-session charge of a saved method goes. */
-type ChargeTarget = { processor: Processor; method: Method; stripeCustomerId?: string }
-
 export type CheckoutView = FunctionReturnType<ComponentApi['checkouts']['get']>
 export type Checkout = NonNullable<CheckoutView>
 export type CheckoutStatus = Checkout['status']
@@ -513,40 +509,12 @@ export class Payments<C extends GenericValidator = GenericValidator> {
     return await hosted.start(this, ctx, a)
   }
 
-  /** @internal See hosted.ts. */
-  async begin(
-    ctx: RunActionCtx,
-    a: StartArgs<Infer<C>>,
-    save?: { scheduleId: string; schedulePeriod: string; stripeCustomerId?: string; paypalCustomerId?: string },
-  ): Promise<StartedRedirect | StartedEmbedded | StartedOnPage | hosted.Replaced> {
-    return await hosted.begin(this, ctx, a, save)
-  }
-
-  /** @internal See hosted.ts. */
-  async settleStripeSession(ctx: RunActionCtx, checkoutId: string, s: StripeSession) {
-    return await hosted.settleStripeSession(this, ctx, checkoutId, s)
-  }
-
-  /** @internal See hosted.ts. */
-  async settlePaypalOrder(ctx: RunActionCtx, checkoutId: string, order: PaypalOrder) {
-    return await hosted.settlePaypalOrder(this, ctx, checkoutId, order)
-  }
-
-  /** @internal See hosted.ts. */
-  async saveForSchedule(ctx: RunActionCtx, checkoutId: string, from: { stripePaymentIntent?: string; paypalOrder?: PaypalOrder }) {
-    return await hosted.saveForSchedule(this, ctx, checkoutId, from)
-  }
-
-  /** @internal See hosted.ts. */
-  async capturePaypal(ctx: RunActionCtx, checkoutId: string, orderId: string, by: 'buyer' | 'background'): Promise<'declined' | 'reordered' | undefined> {
-    return await hosted.capturePaypal(this, ctx, checkoutId, orderId, by)
-  }
-
   /**
    * For the page the buyer comes back to (`token`: Stripe's session_id or payment_intent, or PayPal's
    * token). Returns the outcome at once if the checkout is already settled; otherwise asks the
    * processor and settles (capturing an approved PayPal order), so the page doesn't wait for a
-   * webhook. Null: not ours. publicApi().completeReturn wraps this with a rate limit. PayPal's
+   * webhook. Null: not ours. publicApi().completeReturn wraps this with a rate limit, taken once the token is found to be a
+   * checkout's, so a made-up token costs no one's budget. PayPal's
    * buttons call it when the buyer approves; `declined` then means PayPal refused what the buyer
    * chose and the buttons should let them choose again (the checkout is still pending). `reordered`
    * (on-page only): PayPal won't take that order again, so the checkout has a new one; start again with
@@ -655,88 +623,7 @@ export class Payments<C extends GenericValidator = GenericValidator> {
    * retryOnSession / retryWithPaypal. A bad amount, key or context still throws.
    */
   async chargeSaved(ctx: SchedulerCtx, a: ChargeArgs<Infer<C>>): Promise<string> {
-    return await this.chargeOffSession(ctx, a)
-  }
-
-  /** @internal chargeSaved, and a schedule's charge (tagged with the schedule and the period it pays). */
-  async chargeOffSession(ctx: SchedulerCtx, a: ChargeArgs<Infer<C>>, schedule?: { scheduleId: string; schedulePeriod: string }): Promise<string> {
-    if (!Number.isInteger(a.amountCents) || a.amountCents < 1) throw new ConvexError('A charge needs an amount of at least one cent.')
-    if (!a.idempotencyKey || a.idempotencyKey.length > 200) throw new ConvexError('A charge needs an idempotency key of at most 200 characters.')
-    this.checkContext(a.context)
-    const existing = await ctx.runQuery(this.component.checkouts.byChargeKey, { chargeKey: `${this.app}:${a.idempotencyKey}` })
-    if (existing) {
-      if (existing.amountCents !== a.amountCents || existing.paymentMethodId !== a.paymentMethodId || existing.ref.type !== a.ref.type || existing.ref.id !== a.ref.id)
-        throw new ConvexError('That idempotency key was already used for a different charge (another amount, payment method or thing paid for).')
-      return existing.id
-    }
-    const target = await this.savedTarget(ctx, a)
-    // A schedule checks its method when it starts or changes; there a method not saved stays a refusal.
-    if ('notSaved' in target && schedule) throw new ConvexError(target.notSaved)
-    // Recorded as a failed charge rather than thrown, so the app's failed path runs and the payer can pay on its page (retryOnSession / retryWithPaypal).
-    const failed = 'notSaved' in target ? { reason: target.notSaved, declineCode: target.code } : undefined
-    const now = Date.now()
-    const site = this.url('/')
-    const made = await ctx.runMutation(this.component.checkouts.createCharge, {
-      app: this.app,
-      ref: a.ref,
-      purpose: a.purpose,
-      description: a.description,
-      amountCents: a.amountCents,
-      processor: target.processor,
-      method: target.method,
-      kind: 'offSession',
-      payer: cleanPayer(a.payer),
-      returnUrl: site,
-      cancelUrl: site,
-      // Never given up by time: an off-session charge ends paid, failed or by a person's decision.
-      expiresAt: now + 3650 * 24 * 60 * 60_000,
-      context: a.context,
-      callbacks: await this.handles(),
-      stripeCustomerId: target.stripeCustomerId,
-      paymentMethodId: a.paymentMethodId,
-      chargeKey: `${this.app}:${a.idempotencyKey}`,
-      ...(schedule ?? {}),
-      failed,
-      now,
-    })
-    // Made by a call racing this one: that call queued the charge.
-    if (made.created && !failed) await ctx.scheduler.runAfter(0, this.wiring.worker.charge, { checkoutId: made.id })
-    return made.id
-  }
-
-  /** @internal Which processor charges a saved method: PayPal's must be the owner's, recorded here; Stripe's need the owner's Customer. */
-  async chargeTarget(ctx: RunQueryCtx, a: { owner: Ref; paymentMethodId: string; stripeCustomerId?: string }): Promise<ChargeTarget> {
-    const target = await this.savedTarget(ctx, a)
-    if ('notSaved' in target) throw new ConvexError(target.notSaved)
-    return target
-  }
-
-  /** chargeTarget, saying why when the method isn't saved for the owner (with the processor it would have been). */
-  private async savedTarget(ctx: RunQueryCtx, a: { owner: Ref; paymentMethodId: string; stripeCustomerId?: string }): Promise<ChargeTarget | (ChargeTarget & { notSaved: string; code: string })> {
-    const notTheirs = 'That payment method isn’t saved for this payer.'
-    const removed = 'The payer removed this payment method.'
-    const tokenId = paypalTokenOf(a.paymentMethodId)
-    if (tokenId) {
-      const found = await ctx.runQuery(this.component.customers.paypalMethod, { paymentTokenId: tokenId })
-      if (!found || found.app !== this.app || found.owner.type !== a.owner.type || found.owner.id !== a.owner.id)
-        return { processor: 'paypal', method: 'card', notSaved: notTheirs, code: METHOD_NOT_SAVED }
-      if (found.method.removed) return { processor: 'paypal', method: found.method.kind, notSaved: removed, code: METHOD_REMOVED }
-      return { processor: 'paypal', method: found.method.kind }
-    }
-    const customer = await ctx.runQuery(this.component.customers.byOwner, { app: this.app, owner: a.owner })
-    const stripeCustomerId = customer?.stripeCustomerId ?? a.stripeCustomerId
-    if (!stripeCustomerId) return { processor: 'stripe', method: 'card', notSaved: 'This payer has no saved payment method here.', code: METHOD_NOT_SAVED }
-    const owned = await ctx.runQuery(this.component.customers.ownedMethod, { app: this.app, owner: a.owner, stripePaymentMethodId: a.paymentMethodId })
-    if (owned.state !== 'owned') {
-      const gone = owned.state === 'removed'
-      return { processor: 'stripe', method: 'card', stripeCustomerId, notSaved: gone ? removed : notTheirs, code: gone ? METHOD_REMOVED : METHOD_NOT_SAVED }
-    }
-    return { processor: 'stripe', method: owned.kind, stripeCustomerId }
-  }
-
-  /** @internal Makes (or retries) an off-session charge; payments.worker().charge runs this. */
-  async charge(ctx: RunActionCtx & { scheduler: Scheduler }, checkoutId: string, manual = false): Promise<void> {
-    await chargeNow(this, ctx, checkoutId, manual)
+    return await chargeOffSession(this, ctx, a)
   }
 
   /**
@@ -860,11 +747,6 @@ export class Payments<C extends GenericValidator = GenericValidator> {
     return s && s.app === this.app ? s : null
   }
 
-  /** @internal The hourly run; payments.worker().schedules runs this. */
-  async runSchedules(ctx: SchedulerCtx, o: { scheduleId?: string } = {}) {
-    return await runSchedules(this, ctx, o)
-  }
-
   // ── Queries ───────────────────────────────────────────────────────────────────────────────────
 
   /** One checkout, for the app's queries (e.g. a thank-you page). */
@@ -939,16 +821,12 @@ export class Payments<C extends GenericValidator = GenericValidator> {
   }
 
   /**
-   * Sends a refund through the processor, keyed by the refund id (see pushRefund), so it is never made
-   * twice. Needs approval first unless skipApproval. Returns the refund as it stands after.
+   * Sends a refund through the processor that took the money, keyed by the refund (a new key only after the processor
+   * refused an attempt), so a repeat, a double click or the sweep sending it again refunds once. Needs approval first unless
+   * skipApproval. Returns the refund as it stands after.
    */
   async sendRefund(ctx: RunActionCtx, refundId: string, o: { skipApproval?: boolean; by?: string } = {}): Promise<RefundView | null> {
     return await refunds.sendRefund(this, ctx, refundId, o)
-  }
-
-  /** @internal See refunds.ts. */
-  async pushRefund(ctx: RunActionCtx, r: { refundId: string; key: string; processor: Processor; paymentRef: string; amountCents: number }) {
-    return await refunds.pushRefund(this, ctx, r)
   }
 
   /** Records a refund made outside the app (a dashboard, a cheque) as done. */
@@ -979,8 +857,9 @@ export class Payments<C extends GenericValidator = GenericValidator> {
    * Every 10 minutes (registerCrons). PayPal checkouts pending over 5 minutes: captured if the buyer
    * approved (they may have closed the tab: fix a), abandoned once expired. Expired Stripe sessions
    * and on-session payments: settled if paid, else ended at Stripe and abandoned. Off-session charges
-   * whose outcome never came back: asked again. Refunds left sending over 10 minutes: asked about
-   * (or sent again, safely, under the same key).
+   * whose outcome never came back: asked again. Payments on their way (processing): read again every six hours, so one
+   * whose final webhook was lost still ends paid or failed. Refunds left sending over 10 minutes: asked about (or sent again,
+   * safely, under the same key).
    */
   async sweep(ctx: RunActionCtx & { scheduler: Scheduler }): Promise<{ checked: number; settled: number; abandoned: number; refunds: number; errors: number }> {
     return await sweep.sweep(this, ctx)

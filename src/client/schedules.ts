@@ -10,7 +10,8 @@ import { DEFAULT_CHARGE_HOUR_UTC, DEFAULT_RETRY_DAYS, anchorDayOf, isAnchorDay }
 import { isMethodFor, type Method, type Payer, type Processor, type Ref } from '../core/types.js'
 import type { Payments, RunActionCtx, RunMutationCtx, RunQueryCtx, SchedulerCtx, StartArgs, StartUi, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
 import { getOrderOrNull, orderVault } from '../core/paypal.js'
-import { MAX_START_OVERS, STALE_PRESS, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
+import { MAX_START_OVERS, STALE_PRESS, begin, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
+import { chargeOffSession, chargeTarget } from './offSession.js'
 import { ensureCustomer, verifyOwner } from './saved.js'
 import { savePaypalMethod } from './paypalVault.js'
 import { cleanPayer, errorText, refuseChangedQuote, type Shown } from './util.js'
@@ -121,7 +122,7 @@ const clock = (p: Payments) => ({ hourUTC: p.options.schedules?.hourUTC ?? DEFAU
 export async function startSchedule<T>(p: Payments, ctx: SchedulerCtx, a: StartScheduleArgs<T>): Promise<{ scheduleId: string; checkoutId: string | null }> {
   checkBase(p, a)
   const callbacks = await handles(p)
-  const target = await p.chargeTarget(ctx, { owner: a.owner, paymentMethodId: a.paymentMethodId, stripeCustomerId: a.stripeCustomerId })
+  const target = await chargeTarget(p, ctx, { owner: a.owner, paymentMethodId: a.paymentMethodId, stripeCustomerId: a.stripeCustomerId })
   const now = Date.now()
   const firstChargeAt = Math.max(a.firstChargeAt ?? now, now)
   const made = await ctx.runMutation(p.component.schedules.create, {
@@ -204,7 +205,8 @@ async function startScheduleCheckoutOnce<T>(
   })
   const schedule = await ctx.runQuery(p.component.schedules.get, { id: scheduleId })
   try {
-    const started = await p.begin(
+    const started = await begin(
+      p,
       ctx,
       {
         ref: a.ref,
@@ -252,7 +254,8 @@ async function chargeDue(p: Payments, ctx: SchedulerCtx, scheduleId: string): Pr
   }
   if (plan.action !== 'charge') return null
   try {
-    return await p.chargeOffSession(
+    return await chargeOffSession(
+      p,
       ctx,
       {
         ref: plan.ref,
@@ -345,7 +348,7 @@ export async function updateSchedule(
   a: { scheduleId: string; amountCents?: number; paymentMethodId?: string; stripeCustomerId?: string; anchorDay?: number; description?: string; by?: string },
 ): Promise<ScheduleView> {
   const s = await mine(p, ctx, a.scheduleId)
-  const target = a.paymentMethodId ? await p.chargeTarget(ctx, { owner: s.owner, paymentMethodId: a.paymentMethodId, stripeCustomerId: a.stripeCustomerId }) : undefined
+  const target = a.paymentMethodId ? await chargeTarget(p, ctx, { owner: s.owner, paymentMethodId: a.paymentMethodId, stripeCustomerId: a.stripeCustomerId }) : undefined
   return await ctx.runMutation(p.component.schedules.update, {
     id: s.id,
     app: p.app,

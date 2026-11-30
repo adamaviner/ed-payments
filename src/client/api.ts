@@ -10,7 +10,8 @@ import type { Payments, RunQueryCtx, Who } from './index.js'
 import type { PaypalHistory } from './paypalHistory.js'
 import { giveUpPaypalCharge } from './paypalVault.js'
 import { completeReturn } from './hosted.js'
-import { findIntent, settleIntent } from './saved.js'
+import { chargeNow, findIntent, settleIntent } from './saved.js'
+import { runSchedules } from './schedules.js'
 
 const processor = v.union(v.literal('stripe'), v.literal('paypal'))
 const ref = v.object({ type: v.string(), id: v.string() })
@@ -42,7 +43,7 @@ export function worker<C extends GenericValidator>(p: Payments<C>) {
       args: { scheduleId: v.optional(v.string()) },
       returns: v.null(),
       handler: async (ctx, { scheduleId }): Promise<null> => {
-        await p.runSchedules(ctx, { scheduleId })
+        await runSchedules(p, ctx, { scheduleId })
         return null
       },
     }),
@@ -51,7 +52,7 @@ export function worker<C extends GenericValidator>(p: Payments<C>) {
       args: { checkoutId: v.string(), manual: v.optional(v.boolean()) },
       returns: v.null(),
       handler: async (ctx, { checkoutId, manual }): Promise<null> => {
-        await p.charge(ctx, checkoutId, manual ?? false)
+        await chargeNow(p, ctx, checkoutId, manual ?? false)
         return null
       },
     }),
@@ -197,7 +198,10 @@ export function adminApi<C extends GenericValidator>(p: Payments<C>, o: AdminApi
       },
     }),
 
-    /** Sends a refund through the processor that took the money (keyed by the refund, so a double click refunds once). */
+    /**
+     * Sends a refund through the processor that took the money, once however often it is pressed (Payments.sendRefund).
+     * Needs approval first unless adminApi({ skipApproval }), and the app's authorize.stepUp when it has one.
+     */
     sendRefund: actionGeneric({
       args: { auth, refundId: v.string() },
       handler: async (ctx, a): Promise<{ status: string; error: string | null } | null> => {

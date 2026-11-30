@@ -9,6 +9,7 @@ import type { Checkout, Payments, RunActionCtx } from './index.js'
 import { recheckRefund } from './refunds.js'
 import { settleIntent, sweepIntent } from './saved.js'
 import { errorText } from './util.js'
+import { capturePaypal, settlePaypalOrder, settleStripeSession } from './hostedSettle.js'
 
 /** A PayPal checkout still pending after this long is looked at by sweep (the buyer may have approved and closed the tab). */
 const PAYPAL_LOOK_AFTER_MS = 5 * 60_000
@@ -17,14 +18,7 @@ const REFUND_STUCK_MS = 10 * 60_000
 /** How often a payment on its way (processing) is read again from the processor, in case its final webhook was lost. */
 const PROCESSING_RECHECK_MS = 6 * 60 * 60_000
 
-/**
- * Every 10 minutes (registerCrons). PayPal checkouts pending over 5 minutes: captured if the buyer
- * approved (they may have closed the tab: fix a), abandoned once expired. Expired Stripe sessions
- * and on-session payments: settled if paid, else ended at Stripe and abandoned. Off-session charges
- * whose outcome never came back: asked again. Payments on their way (processing): read again every six hours, so one
- * whose final webhook was lost still ends paid or failed. Refunds left sending over 10 minutes: asked about (or sent again,
- * safely, under the same key).
- */
+/** See Payments.sweep. */
 export async function sweep(p: Payments, ctx: RunActionCtx & { scheduler: Scheduler }): Promise<{ checked: number; settled: number; abandoned: number; refunds: number; errors: number }> {
   const now = Date.now()
   const out = { checked: 0, settled: 0, abandoned: 0, refunds: 0, errors: 0 }
@@ -92,7 +86,7 @@ async function sweepOne(p: Payments, ctx: RunActionCtx, c: Checkout, expired: bo
     if (order?.status === 'APPROVED') {
       let outcome: 'declined' | 'reordered' | 'failed' | undefined
       try {
-        outcome = await p.capturePaypal(ctx, c.id, id, 'background')
+        outcome = await capturePaypal(p, ctx, c.id, id, 'background')
       } catch (err) {
         // Before its time, the next sweep tries again; past it, look once more and give up rather than retry for ever.
         if (!expired) throw err
@@ -102,15 +96,15 @@ async function sweepOne(p: Payments, ctx: RunActionCtx, c: Checkout, expired: bo
       if (!expired || !outcome) return null
       // Declined (the buyer left without choosing another way to pay) or not capturable, and past its time.
       const now = await p.withPaypal(ctx, (call) => paypal.getOrder(call, id))
-      return now.status === 'COMPLETED' ? await p.settlePaypalOrder(ctx, c.id, now) : await abandon()
+      return now.status === 'COMPLETED' ? await settlePaypalOrder(p, ctx, c.id, now) : await abandon()
     }
-    if (order?.status === 'COMPLETED') return await p.settlePaypalOrder(ctx, c.id, order)
+    if (order?.status === 'COMPLETED') return await settlePaypalOrder(p, ctx, c.id, order)
     return expired || order?.status === 'VOIDED' ? await abandon() : null
   }
   const keys = p.stripeKeys()
   const s = await stripe.retrieveSession(keys, c.processorCheckoutId, { fetch: p.fetch })
   const state = sessionState(s)
-  if (state === 'paid' || state === 'processing') return await p.settleStripeSession(ctx, c.id, s)
+  if (state === 'paid' || state === 'processing') return await settleStripeSession(p, ctx, c.id, s)
   if (state === 'open') {
     try {
       await stripe.expireSession(keys, s.id, { fetch: p.fetch })
@@ -129,12 +123,12 @@ async function recheckProcessing(p: Payments, ctx: RunActionCtx & { scheduler: S
   if (!id) return
   if (c.processor === 'paypal') {
     const order = await p.withPaypal(ctx, (call) => getOrderOrNull(call, id))
-    if (order) await p.settlePaypalOrder(ctx, c.id, order)
+    if (order) await settlePaypalOrder(p, ctx, c.id, order)
     return
   }
   const keys = p.stripeKeys()
   if (c.kind === 'hosted') {
-    await p.settleStripeSession(ctx, c.id, await stripe.retrieveSession(keys, id, { fetch: p.fetch }))
+    await settleStripeSession(p, ctx, c.id, await stripe.retrieveSession(keys, id, { fetch: p.fetch }))
     return
   }
   const pi = await stripe.paymentIntent(keys, id, { fetch: p.fetch })

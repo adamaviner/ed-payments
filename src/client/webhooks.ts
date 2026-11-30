@@ -21,6 +21,7 @@ import { STRIPE_API_VERSION, STRIPE_EVENTS, parseStripeEvent, paymentIntentId, s
 import { parseTag } from '../core/types.js'
 import type { Payments, RunActionCtx } from './index.js'
 import { onIntentEvent } from './saved.js'
+import { capturePaypal, settlePaypalOrder, settleStripeSession } from './hostedSettle.js'
 import { errorText, paypalRefundState, stripeRefundState } from './util.js'
 
 /** What the app does with Stripe events the library doesn't know, or for objects that aren't this app's. */
@@ -140,7 +141,7 @@ async function onSession(p: Payments, ctx: RunActionCtx, type: string, s: Stripe
   switch (type) {
     case 'checkout.session.completed':
     case 'checkout.session.async_payment_succeeded':
-      await p.settleStripeSession(ctx, c.id, s)
+      await settleStripeSession(p, ctx, c.id, s)
       return 'handled'
     case 'checkout.session.async_payment_failed':
       await ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason: 'The bank payment failed.', now: Date.now() })
@@ -265,7 +266,7 @@ async function actOnPaypal(p: Payments, ctx: RunActionCtx, event: PaypalEvent): 
       // capturePaypal leaves a checkout that was given up alone; the buyer is simply never charged.
       // After a decline only the buyer captures (the buttons call completeReturn), so this leaves
       // it alone and answers 200: PayPal sending the event again wouldn't change anything.
-      await p.capturePaypal(ctx, c.id, order.id, 'background')
+      await capturePaypal(p, ctx, c.id, order.id, 'background')
       return 'handled'
     }
     case 'PAYMENT.CAPTURE.COMPLETED':
@@ -276,7 +277,7 @@ async function actOnPaypal(p: Payments, ctx: RunActionCtx, event: PaypalEvent): 
       const c = await paypalCheckout(p, ctx, capture.custom_id, captureOrderId(capture))
       if (!c) return 'foreign'
       const status = event.event_type === 'PAYMENT.CAPTURE.COMPLETED' ? 'COMPLETED' : event.event_type === 'PAYMENT.CAPTURE.PENDING' ? 'PENDING' : 'DECLINED'
-      await p.settlePaypalOrder(ctx, c.id, captureEventOrder({ ...capture, status }, captureOrderId(capture) ?? c.processorCheckoutId ?? ''))
+      await settlePaypalOrder(p, ctx, c.id, captureEventOrder({ ...capture, status }, captureOrderId(capture) ?? c.processorCheckoutId ?? ''))
       return 'handled'
     }
     case 'PAYMENT.CAPTURE.REFUNDED':

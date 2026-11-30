@@ -9,10 +9,7 @@ import type { Payments, RefundView, RunActionCtx } from './index.js'
 import { errorText, paypalRefundState, stripeRefundState, type RefundState } from './util.js'
 import { refundKey } from '../core/keys.js'
 
-/**
- * Sends a refund through the processor, keyed by the refund id (see pushRefund), so it is never made
- * twice. Needs approval first unless skipApproval. Returns the refund as it stands after.
- */
+/** See Payments.sendRefund; pushRefund is the processor call. */
 export async function sendRefund(p: Payments, ctx: RunActionCtx, refundId: string, o: { skipApproval?: boolean; by?: string } = {}): Promise<RefundView | null> {
   const go = await ctx.runMutation(p.component.refunds.begin, { refundId, skipApproval: o.skipApproval ?? false, by: o.by, now: Date.now() })
   if (go.state === 'send') await pushRefund(p, ctx, go)
@@ -20,7 +17,7 @@ export async function sendRefund(p: Payments, ctx: RunActionCtx, refundId: strin
 }
 
 /**
- * @internal The processor call for a refund already marked sending, and its outcome recorded.
+ * The processor call for a refund already marked sending, and its outcome recorded.
  * The key is the refund's (a new one per attempt the processor refused), so sending again after a
  * timeout or crash returns the same refund instead of making a second. When the outcome is unknown
  * (no answer, a 5xx) the refund stays sending and sweep sends it again under the same key.

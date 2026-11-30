@@ -30,11 +30,11 @@ the v0.2 plan ("own all payment paths, bids included").
 
 ## Where things are
 
-- Facade: `src/client/index.ts` (`Payments`); hosted checkouts: starting `src/client/hosted.ts` (re-exports the rest), settling `hostedSettle.ts`, the return page and `cancel` `hostedReturn.ts`, reuse and replacing `hostedReuse.ts`; refunds `src/client/refunds.ts` + `src/component/refunds.ts`; sweep `src/client/sweep.ts`
+- Facade: `src/client/index.ts` (`Payments`; its doc blocks are the API docs, a module function behind one says "See Payments.x"; the client modules call each other directly, not through `Payments`); hosted checkouts: starting `src/client/hosted.ts` (re-exports the rest), settling `hostedSettle.ts`, the return page and `cancel` `hostedReturn.ts`, reuse and replacing `hostedReuse.ts`; refunds `src/client/refunds.ts` + `src/component/refunds.ts`; sweep `src/client/sweep.ts`
 - On-page presses and one payment per thing (replaces, reuse, chains): `hosted.ts` `begin` + `hostedReuse.ts` `reuseOrClose` / `reopen` + `src/component/checkouts.ts` `createForRef` (the registered functions; helpers `paidForRef` / `openForRef` / `paidElsewhere` / `chainOf` / `closeChain` / `counts` in `src/component/chain.ts`); `startOnPage` in `src/client/schedules.ts`; the picker in `src/react/onPagePayment.tsx`
 - The PayPal button (script, press, capture, decline wording) for embedded, on-page and saving: `src/react/paypalButtons.tsx`; Stripe Payment Element: `src/react/stripe.tsx` `usePaymentElement`
 - Quote and fees: `src/core/fees.ts`
-- Saved methods + off-session charges: `src/client/saved.ts`; PayPal vault: `src/client/paypalVault.ts`
+- Saved methods + off-session charges: `src/client/saved.ts` (`chargeNow`), recording one and which processor charges a method `src/client/offSession.ts` (`chargeOffSession`, `chargeTarget`); PayPal vault: `src/client/paypalVault.ts`
 - Monthly schedules: `src/component/schedules.ts` (the registered functions; helpers in `scheduleView.ts` the view, `scheduleHelpers.ts` host callbacks and restart, `schedulePeriods.ts` a period's checkout, payment, failure and retry, `scheduleMethod.ts` the saved method) + `src/client/schedules.ts` (charging)
 - Admin functions: `src/client/api.ts` (`adminApi` / `publicApi` / `worker`); admin page: `src/react/PaymentsAdminPage.tsx`
 - Idempotency keys: refunds `core/keys.ts` `refundKey` (component and client both), off-session charges `chargeKey` "<app>:<key>",

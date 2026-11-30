@@ -13,6 +13,7 @@ import { estimateProcessingFee } from '../core/fees.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
 import { chargePaypalNow, paypalMethods, removePaypalMethod, verifyPaypalOwner } from './paypalVault.js'
 import { errorText, withParam } from './util.js'
+import { saveForSchedule, settlePaypalOrder } from './hostedSettle.js'
 
 export interface SavedMethod {
   /** Stripe's `pm_…`, or `paypal:<payment token id>` for a method in PayPal's vault. */
@@ -184,7 +185,7 @@ export async function settleIntent(p: Payments, ctx: RunActionCtx, c: Checkout, 
   if (state !== 'paid' && state !== 'processing') return false
   const pi = await full(p, given)
   // A schedule's first payment made on the page: the method it saved becomes the schedule's before settling starts it.
-  if (c.kind === 'onPage' && c.scheduleId) await p.saveForSchedule(ctx, c.id, { stripePaymentIntent: pi.id })
+  if (c.kind === 'onPage' && c.scheduleId) await saveForSchedule(p, ctx, c.id, { stripePaymentIntent: pi.id })
   const pm = typeof pi.payment_method === 'object' && pi.payment_method ? pi.payment_method : null
   const method = (pm && savedMethodKind(pm.type)) ?? undefined
   if (intentState(pi) === 'processing' || state === 'processing') {
@@ -379,7 +380,7 @@ async function retryable(p: Payments, ctx: RunActionCtx, checkoutId: string, wan
       const orderId = r.processorCheckoutId
       const order = await p.withPaypal(ctx, (call) => getOrderOrNull(call, orderId))
       if (order?.status === 'COMPLETED') {
-        await p.settlePaypalOrder(ctx, r.id, order)
+        await settlePaypalOrder(p, ctx, r.id, order)
         throw new ConvexError('This payment is already being processed.')
       }
       // Approved but declined at capture: only the buyer captures it after that (capturePaypal), so it can be closed.

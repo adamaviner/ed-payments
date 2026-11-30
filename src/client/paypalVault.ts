@@ -25,6 +25,7 @@ import type { Checkout, Payments, RunActionCtx } from './index.js'
 import type { SavedMethod } from './saved.js'
 import { declineOf } from '../core/declines.js'
 import { errorText } from './util.js'
+import { settlePaypalOrder } from './hostedSettle.js'
 
 const UNUSABLE = 'That payment method couldn’t be used. Please enter your details again.'
 const NOT_VERIFIED = 'That card couldn’t be verified. Please check the details, or use another card.'
@@ -197,7 +198,7 @@ async function settleCharge(p: Payments, ctx: RunActionCtx, c: Checkout, order: 
     })
     return true
   }
-  await p.settlePaypalOrder(ctx, c.id, order)
+  await settlePaypalOrder(p, ctx, c.id, order)
   return true
 }
 
