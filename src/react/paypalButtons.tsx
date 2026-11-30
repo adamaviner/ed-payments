@@ -5,7 +5,7 @@
 // in its words and PayPal's own in plain ones. PaypalCaptureButton adds the capture and its rule (captureOutcome);
 // vault.tsx's PaypalSaveButton the setup token and the save.
 import { useAction } from 'convex/react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import type { EmbeddedPayment } from '../client/index.js'
 import { Fallback, loadScript, paypalSdkUrl, useReportLoad, useSlow, type Load } from './embedded.js'
 import { payerMessage } from './errors.js'
@@ -98,29 +98,11 @@ function RenderedButton(a: PaypalButtonProps) {
   useEffect(() => {
     let live = true
     let rendered: Rendered | null = null
-    const say = (note: string | null) => live && setError(note)
-    // Why this press's start threw, if it did: refused by the page (nothing is said, the button shows it), or the app's
-    // own error in its words, which PayPal then reports to onError as if it were its own.
-    let pressFailed: { refused: true } | { said: string } | null = null
-    // Set while PayPal restarts after a decline: its restart may ask for the order again, and the note under the button stays.
-    let restarting = false
-    const create = async () => {
-      pressFailed = null
-      if (latest.current.disabled || latest.current.refused?.()) {
-        pressFailed = { refused: true }
-        throw new Error(NOT_NOW)
-      }
-      if (!restarting) say(null)
-      restarting = false
-      try {
-        return await latest.current.create()
-      } catch (err) {
-        pressFailed = { said: payerMessage(err, latest.current.words.startFailed) }
-        say(pressFailed.said)
-        throw err
-      }
+    const say = (note: string | null) => {
+      if (live) setError(note)
     }
     const { sdk, makes, paypalOnly, style } = latest.current
+    const { create, ...handlers } = pressCallbacks(latest, say)
     sdk().then(
       (paypal) => {
         if (!live || !box.current) return
@@ -129,29 +111,7 @@ function RenderedButton(a: PaypalButtonProps) {
           ...(paypalOnly ? { fundingSource: paypal.FUNDING?.PAYPAL ?? 'paypal' } : {}),
           style,
           ...(makes === 'order' ? { createOrder: create } : { createVaultSetupToken: create }),
-          onApprove: async (data, actions) => {
-            say(null)
-            restarting = false
-            const restart = actions?.restart
-            const restartKeepingNote = restart
-              ? () => {
-                  restarting = true
-                  return restart().finally(() => (restarting = false))
-                }
-              : undefined
-            await latest.current.approve((makes === 'order' ? data.orderID : data.vaultSetupToken) ?? '', { restart: restartKeepingNote }, say)
-          },
-          onCancel: () => {
-            restarting = false
-            say(null)
-          },
-          onError: (err) => {
-            restarting = false
-            if (!pressFailed) {
-              console.warn('payments: PayPal’s button:', err)
-              say(latest.current.words.problem)
-            } else if ('said' in pressFailed) say(pressFailed.said)
-          },
+          ...handlers,
         })
         rendered.render(box.current).then(
           () => live && setLoad('ready'),
@@ -176,6 +136,60 @@ function RenderedButton(a: PaypalButtonProps) {
       {a.children}
     </div>
   )
+}
+
+/**
+ * The callbacks PayPal's button calls for one rendering, read from the latest props when called, and what a press leaves
+ * for the next callback: why its start threw, and whether PayPal is restarting after a decline. `say` sets the note under
+ * the button.
+ */
+function pressCallbacks(latest: RefObject<PaypalButtonProps>, say: (note: string | null) => void) {
+  // Why this press's start threw, if it did: refused by the page (nothing is said, the button shows it), or the app's
+  // own error in its words, which PayPal then reports to onError as if it were its own.
+  let pressFailed: { refused: true } | { said: string } | null = null
+  // Set while PayPal restarts after a decline: its restart may ask for the order again, and the note under the button stays.
+  let restarting = false
+  const create = async () => {
+    pressFailed = null
+    if (latest.current.disabled || latest.current.refused?.()) {
+      pressFailed = { refused: true }
+      throw new Error(NOT_NOW)
+    }
+    if (!restarting) say(null)
+    restarting = false
+    try {
+      return await latest.current.create()
+    } catch (err) {
+      pressFailed = { said: payerMessage(err, latest.current.words.startFailed) }
+      say(pressFailed.said)
+      throw err
+    }
+  }
+  const { makes } = latest.current
+  const onApprove = async (data: Approval, actions?: ApproveActions) => {
+    say(null)
+    restarting = false
+    const restart = actions?.restart
+    const restartKeepingNote = restart
+      ? () => {
+          restarting = true
+          return restart().finally(() => (restarting = false))
+        }
+      : undefined
+    await latest.current.approve((makes === 'order' ? data.orderID : data.vaultSetupToken) ?? '', { restart: restartKeepingNote }, say)
+  }
+  const onCancel = () => {
+    restarting = false
+    say(null)
+  }
+  const onError = (err: unknown) => {
+    restarting = false
+    if (!pressFailed) {
+      console.warn('payments: PayPal’s button:', err)
+      say(latest.current.words.problem)
+    } else if ('said' in pressFailed) say(pressFailed.said)
+  }
+  return { create, onApprove, onCancel, onError }
 }
 
 export type Capture = (a: { processor: 'paypal'; token: string }) => Promise<{ status: string; declined?: true } | null>
