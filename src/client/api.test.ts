@@ -403,10 +403,10 @@ describe('rate limits on the saved-method entries', () => {
   })
 })
 
-test('a PayPal webhook sent more than ten minutes ago is refused before PayPal is asked to verify it', async () => {
+test('a PayPal webhook sent more than 3 days ago (PayPal’s retry span) is refused before PayPal is asked to verify it', async () => {
   const t = createTest()
   const hook = pp.event('PAYMENT.CAPTURE.COMPLETED', { id: 'CAP-OLD', custom_id: 'test:nothing' })
-  vi.setSystemTime(Date.now() + 11 * 60_000)
+  vi.setSystemTime(Date.now() + 3 * 24 * 60 * 60_000 + 60_000)
   const res = await t.fetch('/paypal/webhook', hook)
   expect(res.status).toBe(400)
   expect(pp.calls.filter((c) => c.path === '/v1/notifications/verify-webhook-signature')).toHaveLength(0)
