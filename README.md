@@ -411,7 +411,10 @@ The page asks `api.paymentsAdmin.access` (`{ level: 'admin' | 'request', name, s
 export `access` too; whether a refund waits for approval is the server's `adminApi({ skipApproval })`, read from there. An optional `authorize.stepUp` query (`{ auth, action: 'approve' | 'send',
 refundId }` → null, or a sentence) runs right before a refund is approved or sent. A sentence
 refuses with `ConvexError({ code: 'step_up', message })`. Give the page `onStepUp={(action) =>
-askForPasskey()}` and it runs the app's check, then tries once more.
+askForPasskey()}` and it runs the app's check, then tries once more. It is a query, so it can only say
+"this admin checked recently" (a passkey within the last few minutes, say, recorded by the app), not consume a
+one-time proof; and it covers approving and sending only: dismissing a refund, marking one refunded by hand
+and retrying a charge go through `authorize.admin` alone.
 
 **Paying a schedule's first payment by card at PayPal: `<PaypalCardPayment payment={embedded}
 completeReturn={api.payments.completeReturn} submitLabel="Give $25 monthly" />`.** It uses PayPal's

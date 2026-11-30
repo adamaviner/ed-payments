@@ -31,7 +31,13 @@ The README has the API and the "Adopt in 5 steps" set-up.
 6. **Who may do what is the app's.** Gate your own actions (`setupPaymentMethod`, `setupPaypalMethod`,
    `savePaypalMethod`, `removeSavedMethod`, `chargeSaved`, `retryOnSession`, `retryWithPaypal`, and every schedule function, `changeScheduleMethod` included) with your own login; the admin functions go through `authorize.admin` (and `authorize.request` for those who may only ask for refunds, `authorize.stepUp` for a second check before a refund is approved or sent).
    A `stripeCustomerId` passed to adopt an existing Customer must come from your own records, never
-   from the browser: the library records it as that owner's for good.
+   from the browser: the library records it as that owner's for good. `authorize.stepUp` is a query: it can
+   say "checked recently" (your own record of a passkey a few minutes ago), not spend a one-time proof, and it
+   guards approving and sending a refund only.
+   **Rate limits for signed-out payers:** pass `limitKey` (your session id, or a device fingerprint you keep)
+   to `start`, `startOnPage`, `startScheduleCheckout` and the saved-method entries. Without it the payer's own
+   key is the email they typed, which anyone can vary, so only the shared per-minute cap stands between a script
+   and every real payer's starts.
 7. **Webhooks with the CLI.** Register them with `npx ed-payments webhooks`, not by hand, and run it
    again after upgrading the library.
 8. **Test through the fakes.** `registerPayments(t)` from `@earthdance/payments/test`; don't mock
