@@ -69,7 +69,7 @@ export const payments = definePayments(app.components.payments, {
   context,
   siteUrl: () => 'https://app.example.org/',
   stripe: () => ({ secretKey: testKeys.stripe, webhookSecret: FAKE_STRIPE_WEBHOOK_SECRET }),
-  paypal: () => ({ clientId: testKeys.paypalClientId, clientSecret: testKeys.paypalSecret, webhookId: 'WH-FAKE', apiBase: PAYPAL_SANDBOX_API }),
+  paypal: () => ({ clientId: testKeys.paypalClientId, clientSecret: testKeys.paypalSecret, webhookId: 'WHFAKE', apiBase: PAYPAL_SANDBOX_API }),
   fees: { paypal: { card: { basisPoints: 199, fixedCents: 49, capCents: null } } },
   limits: { perKey: 3, windowMinutes: 10, globalPerMinute: 5 },
   brandName: 'Test shop',

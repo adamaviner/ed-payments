@@ -23,7 +23,11 @@ What changed in each release, and what an app that uses the library has to do ab
   must be a `ConvexError`. `errorMessage` is renamed `adminMessage` (the old name stays for now); `payerMessage` is new.
 - **Refused webhooks** are logged and open a `webhook_refused` issue (a new issue kind; at most one an hour per processor).
   A PayPal delivery's transmission time may now be up to 3 days old (was 10 minutes), so PayPal's retries get through.
-  The fake PayPal checks the webhook id (`fakePaypal({ webhookId })`, default `WH-FAKE`) and the event against what it signed.
+  A PayPal 4xx to the verification request itself (other than 401, 403, 408, 429), as a `PAYPAL_WEBHOOK_ID` that isn't
+  letters and digits gets, is now a refusal with an issue rather than a 500 retried for ever; `fromEnv` reports such an id.
+  The fake PayPal checks the webhook id (`fakePaypal({ webhookId })`, default `WHFAKE`) and the event against what it signed,
+  and answers PayPal's 400 to an id with anything but letters and digits: **a host test whose PayPal keys use an id like
+  `WH-TEST` must change it** (the test app here uses `WHFAKE`).
 - **`OnPagePayment`:** `submitLabel` and `hint` may be functions of the tab's quote (`{ totalCents, feeCents, processor }`),
   the same total the press sends as `shown`; derive the button's amount from it instead of the app's own sum. The tabs are
   held while a press is under way, and PayPal's button takes no press ("Paying…") while its capture is under way.

@@ -55,15 +55,27 @@ export interface FakePaypalOptions {
   apiBase?: string
   /** Whether Transaction Search is enabled on the app (it isn't on the real sandbox app: 403). */
   search?: boolean
-  /** The webhook id the app's PAYPAL_WEBHOOK_ID must name for a delivery to verify (the test app's: WH-FAKE). */
+  /** The webhook id the app's PAYPAL_WEBHOOK_ID must name for a delivery to verify (the test app's: WHFAKE). */
   webhookId?: string
   fallback?: (input: string, init?: RequestInit) => Promise<Response>
 }
 
 const ok = (body: unknown, status = 200) => Response.json(body, { status })
+/** PayPal's 400 to verify-webhook-signature for a webhook id that isn't letters and digits, as the sandbox sends it. */
+export const malformedWebhookId = (value: string) =>
+  Response.json(
+    {
+      name: 'INVALID_REQUEST',
+      message: 'Request is not well-formed, syntactically incorrect, or violates schema.',
+      details: [{ field: '/webhook_id', value, location: 'body', issue: 'must match "^[a-zA-Z0-9]+$"' }],
+      links: [],
+    },
+    { status: 400 },
+  )
+
 const issue = (status: number, name: string, issueName: string, description: string) => Response.json({ name, details: [{ issue: issueName, description }], message: description }, { status })
 
-export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', search = false, webhookId = 'WH-FAKE', fallback }: FakePaypalOptions = {}) {
+export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', search = false, webhookId = 'WHFAKE', fallback }: FakePaypalOptions = {}) {
   const orders = new Map<string, Order>()
   const refunds = new Map<string, PaypalRefund & { captureId: string }>()
   const replies = new Map<string, { status: number; reply: unknown }>()
@@ -179,6 +191,8 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
     if (url.pathname === '/v1/oauth2/token') return ok({ access_token: `A21-fake-${++tokens}`, token_type: 'Bearer', expires_in: 32_399 })
     if (url.pathname === '/v1/notifications/verify-webhook-signature') {
       const v = body as { transmission_id?: string; transmission_sig?: string; webhook_id?: string; webhook_event?: unknown }
+      // As the sandbox answers a webhook id that isn't letters and digits (a typo'd PAYPAL_WEBHOOK_ID): not a FAILURE, a 400.
+      if (!/^[a-zA-Z0-9]+$/.test(v.webhook_id ?? '')) return malformedWebhookId(v.webhook_id ?? '')
       const asSigned = !!v.transmission_id && signed.get(v.transmission_id) === JSON.stringify(v.webhook_event)
       return ok({ verification_status: v.transmission_sig === VALID_SIGNATURE && v.webhook_id === webhookId && asSigned ? 'SUCCESS' : 'FAILURE' })
     }

@@ -79,6 +79,11 @@ describe('PayPal', () => {
     set({ PAYMENTS_MODE: 'live', PAYPAL_CLIENT_ID: 'id', PAYPAL_CLIENT_SECRET: 'secret', PAYPAL_WEBHOOK_ID: '', PAYPAL_API_BASE: PAYPAL_LIVE_API })
     expect(() => fromEnv.paypal().check()).toThrow(/PAYPAL_WEBHOOK_ID/)
   })
+
+  test('a webhook id that isn’t letters and digits (PayPal answers 400 to verifying with it) is a problem', () => {
+    set({ PAYMENTS_MODE: 'live', PAYPAL_CLIENT_ID: 'id', PAYPAL_CLIENT_SECRET: 'secret', PAYPAL_WEBHOOK_ID: 'WH-5V428733BV276963R', PAYPAL_API_BASE: PAYPAL_LIVE_API })
+    expect(() => fromEnv.paypal().check()).toThrow(/PAYPAL_WEBHOOK_ID isn’t a PayPal webhook id/)
+  })
 })
 
 test('siteUrl reads SITE_URL, else the fallback, else says what is missing', () => {

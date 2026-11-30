@@ -695,7 +695,8 @@ MERCHANT`). `savePaypalMethod` turns the approved token into a payment token and
   saved-method lists and checks; the token on the return page); and for everyone together per minute.
   Listing and checking saved methods allow four times as many. Defaults 5 per 10 minutes and 30 a minute (the
   return page four times that); `limits` in `definePayments`.
-- **Refused webhooks** (400): a bad signature (Stripe's, or PayPal's verification), or a PayPal
+- **Refused webhooks** (400): a bad signature (Stripe's, or PayPal's verification), PayPal refusing the verification
+  request itself (a 4xx other than 401, 403, 408 or 429, as a malformed `PAYPAL_WEBHOOK_ID` gets), or a PayPal
   `paypal-transmission-time` more than 3 days from now (PayPal's retry span), checked before PayPal is asked. Each is
   logged, and a `webhook_refused` issue opens for the processor (at most one an hour), since a wrong
   `STRIPE_WEBHOOK_SECRET` or `PAYPAL_WEBHOOK_ID` refuses every delivery. A replay inside the window is stopped by the

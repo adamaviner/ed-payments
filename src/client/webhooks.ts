@@ -18,7 +18,7 @@ import {
 } from '../core/paypal.js'
 import type { StripeCharge, StripeDispute, StripeEvent, StripeRefund, StripeSession } from '../core/stripe.js'
 import { STRIPE_API_VERSION, STRIPE_EVENTS, parseStripeEvent, paymentIntentId, stripe, verifyStripeSignature, type StripePaymentIntent } from '../core/stripe.js'
-import { parseTag } from '../core/types.js'
+import { ProcessorError, parseTag } from '../core/types.js'
 import type { Payments, RunActionCtx } from './index.js'
 import { onIntentEvent } from './saved.js'
 import { capturePaypal, settlePaypalOrder, settleStripeSession } from './hostedSettle.js'
@@ -55,6 +55,9 @@ async function refuse(p: Payments, ctx: RunActionCtx, processor: 'stripe' | 'pay
   }
   return text(400, answer)
 }
+
+/** A 4xx that says the request is wrong, not that the token, PayPal's load or the network is. */
+const refusesRequest = (err: unknown): err is ProcessorError => err instanceof ProcessorError && err.status >= 400 && err.status < 500 && ![401, 403, 408, 429].includes(err.status)
 
 const text = (status: number, body: string) => new Response(body, { status })
 
@@ -240,6 +243,8 @@ export async function handlePaypalWebhook(p: Payments, ctx: RunActionCtx, reques
   try {
     verified = await p.withPaypal(ctx, (call) => verifyPaypalWebhook(keys, call.token, request.headers, body, { fetch: p.fetch }))
   } catch (err) {
+    // PayPal refusing the request itself (a webhook id that isn't one, as a typo'd PAYPAL_WEBHOOK_ID gets) won't mend by retrying.
+    if (refusesRequest(err)) return await refuse(p, ctx, 'paypal', `PayPal won’t check the signature: ${err.message}`, 'PayPal won’t check the signature')
     // PayPal couldn't be asked: not the sender's fault, so let it retry.
     console.error(`payments: couldn’t verify PayPal event ${event.id}: ${serverErrorText(err)}`)
     return text(500, 'Couldn’t verify; will be retried')

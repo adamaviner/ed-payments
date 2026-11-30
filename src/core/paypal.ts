@@ -137,9 +137,11 @@ export async function paypalCall<T>(
     if (res.ok) throw new ProcessorError('paypal', 0, `PayPal answered ${res.status} with something that isn’t its JSON.`)
   }
   if (!res.ok) {
-    const e = json as { name?: string; message?: string; details?: { issue?: string; description?: string }[] } | null
-    const issue = e?.details?.[0]?.issue ?? e?.name
-    throw new ProcessorError('paypal', res.status, `PayPal: ${e?.details?.[0]?.description ?? e?.message ?? `answered ${res.status}`}`, issue)
+    const e = json as { name?: string; message?: string; details?: { field?: string; issue?: string; description?: string }[] } | null
+    const detail = e?.details?.[0]
+    const issue = detail?.issue ?? e?.name
+    const field = detail?.field && detail.issue ? ` (${detail.field} ${detail.issue})` : ''
+    throw new ProcessorError('paypal', res.status, `PayPal: ${detail?.description ?? (e?.message ? e.message + field : `answered ${res.status}`)}`, issue)
   }
   return json as T
 }

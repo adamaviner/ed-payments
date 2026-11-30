@@ -2,7 +2,7 @@
 // refunds, sweep and the nightly comparison, through the host app in src/testing/app.ts.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { app, defined } from '../testing/app.js'
-import { fakePaypal, type FakePaypal } from '../testing/fakePaypal.js'
+import { fakePaypal, malformedWebhookId, type FakePaypal } from '../testing/fakePaypal.js'
 import { fakeStripe, type FakeStripe } from '../testing/fakeStripe.js'
 import { stripeEvent } from '../testing/fixtures.js'
 import { checkoutReturnToken } from '../react/useCheckoutReturn.js'
@@ -394,7 +394,7 @@ describe('PayPal checkouts', () => {
     expect((await post('/paypal/webhook', changed)).status).toBe(400)
     expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/PayPal webhook refused: bad signature/))
     expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toMatchObject([{ processor: 'paypal', key: 'webhook:paypal', detail: expect.stringMatching(/PAYPAL_WEBHOOK_ID/) }])
-    const other = fakePaypal({ webhookId: 'WH-ANOTHER' })
+    const other = fakePaypal({ webhookId: 'WHANOTHER' })
     vi.stubGlobal('fetch', fakeStripe({ fallback: other.fetch }).fetch)
     const elsewhere = await paypalCheckout({ refId: 'other' })
     expect((await post('/paypal/webhook', other.approve(elsewhere.orderId))).status).toBe(400)
@@ -410,6 +410,21 @@ describe('PayPal checkouts', () => {
     expect(await post('/paypal/webhook', pp.approve(a.orderId, { at: Date.now() - 2 * 24 * 60 * MIN }))).toEqual({ status: 200, text: 'handled' })
     expect(await post('/paypal/webhook', pp.approve(b.orderId, { at: Date.now() - 4 * 24 * 60 * MIN }))).toEqual({ status: 400, text: 'Stale or missing transmission time' })
     expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toMatchObject([{ processor: 'paypal', detail: expect.stringMatching(/transmission time/) }])
+  })
+
+  test('a PAYPAL_WEBHOOK_ID PayPal won’t even check (its 400, a typo) refuses the delivery and raises a webhook_refused issue; PayPal down answers 500', async () => {
+    const { post, paypalCheckout, issues } = setup()
+    const { orderId } = await paypalCheckout()
+    const hook = pp.approve(orderId)
+    const verify = '/v1/notifications/verify-webhook-signature'
+    pp.refuse((c) => (c.path === verify ? Response.json({ name: 'INTERNAL_SERVICE_ERROR', message: 'An internal service error occurred.' }, { status: 503 }) : undefined))
+    expect((await post('/paypal/webhook', hook)).status).toBe(500)
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toEqual([])
+    pp.refuse((c) => (c.path === verify ? malformedWebhookId('WH-TYPO') : undefined))
+    expect(await post('/paypal/webhook', hook)).toEqual({ status: 400, text: 'PayPal won’t check the signature' })
+    expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toMatchObject([{ processor: 'paypal', detail: expect.stringMatching(/webhook_id.*PAYPAL_WEBHOOK_ID/s) }])
+    pp.refuse()
+    expect(await post('/paypal/webhook', hook)).toEqual({ status: 200, text: 'handled' })
   })
 
   test('an order approved after its checkout was given up is not captured', async () => {
