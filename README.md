@@ -568,7 +568,8 @@ await payments.schedulesFor(ctx, owner) // also schedulesForRef(ref), getSchedul
   after a decline). All three are rows in the same table, carry the same tags, and go through the same
   callbacks, refunds, disputes, sweep and comparison.
 - **States.** `created` → `pending` (at the processor) → `paid`. A bank payment goes `processing` first
-  (days), then `paid` or `failed`. Unpaid past `expiresAt` → `abandoned` (never for off-session
+  (days), then `paid` or `failed`. A `failed` payment never goes back to `processing` on a late event; only a
+  checkout whose start failed (the processor's answer was lost) can. Unpaid past `expiresAt` → `abandoned` (never for off-session
   charges, which end paid, failed or by a person's decision). Paid but refused by the app (or not the
   amount asked) → `refund_needed`, with a refund for the whole amount waiting. Every transition answers
   `already_handled` when the row has moved on, so webhooks, return pages, retries and the sweep can race.
@@ -651,7 +652,8 @@ MERCHANT`). `savePaypalMethod` turns the approved token into a payment token and
   event). Marking a refund done by hand is checked against what is left after refunds in progress.
 - **Sweep** (every 10 minutes): PayPal approvals whose webhook never came are captured; expired
   checkouts are settled if paid after all, else ended at the processor and abandoned; quiet off-session
-  charges are tried again; refunds left sending are checked.
+  charges are tried again; payments `processing` are read again every six hours (a lost final webhook
+  still ends them `paid` or `failed`); refunds left sending are checked.
 - **Reconcile** (nightly, last 3 days): Stripe sessions, direct PaymentIntents and refunds tagged for the
   app against the component, both ways; PayPal orders of the window (refunds they list that the ledger
   lacks are recorded, as Stripe's are); PayPal Transaction Search for

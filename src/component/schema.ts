@@ -150,6 +150,13 @@ export default defineSchema({
      * payment of its chain of presses came first. A replaced one's payment still counts if it comes first; a chain-closed one's is owed back.
      */
     closedBy: v.optional(v.union(v.literal('press'), v.literal('chain'))),
+    /**
+     * failed by failStart: the processor couldn't make its checkout, or its answer was lost, so money may still be on its
+     * way. The only failed row a later "processing" may lift (markProcessing); a payment that failed at the processor stays failed.
+     */
+    startFailedAt: v.optional(v.number()),
+    /** processing: when it was last looked at (marked processing, or read again from the processor by the sweep, every six hours). */
+    lastCheckedAt: v.optional(v.number()),
     callbacks,
     /** Passed to every callback as it was given to start. */
     context: v.optional(v.any()),
@@ -170,7 +177,8 @@ export default defineSchema({
     .index('by_retryOf', ['retryOf'])
     .index('by_chargeKey', ['chargeKey'])
     .index('by_scheduleId', ['scheduleId'])
-    .index('by_replacedBy', ['replacedBy']),
+    .index('by_replacedBy', ['replacedBy'])
+    .index('by_app_status_lastCheckedAt', ['app', 'status', 'lastCheckedAt']),
 
   /**
    * Repeating charges of a saved method (monthly gifts): the library charges each due one with an

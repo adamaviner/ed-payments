@@ -1,7 +1,8 @@
 // Settling a hosted checkout from what the processor says (webhook, return page, sweep): a Stripe session, a PayPal order,
 // the schedule's saved method, capturing an approved order. Split from hosted.ts, which starts checkouts.
 import { RECURRING_USAGE_PATTERN, orderMethod, captureFee, getOrderOrNull, moneyCents, orderCapture, orderVault, orderVaultWaiting, paypal, type PaypalOrder } from '../core/paypal.js'
-import { paymentIntentId, savedMethodKind, savedMethodLabel, sessionState, stripe, stripeFee, type StripeSession } from '../core/stripe.js'
+import { intentState, paymentIntentId, savedMethodKind, savedMethodLabel, sessionState, stripe, stripeFee, type StripeSession } from '../core/stripe.js'
+import { stripeDecline } from '../core/declines.js'
 import { ProcessorError, type Method } from '../core/types.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
 import { closeAtProcessor } from './saved.js'
@@ -27,6 +28,20 @@ export async function settleStripeSession(p: Payments, ctx: RunActionCtx, checko
   const state = sessionState(s)
   const pi = paymentIntentId(s)
   if (pi && (state === 'paid' || state === 'processing')) await saveForSchedule(p, ctx, checkoutId, { stripePaymentIntent: pi })
+  if (state === 'processing' && pi) {
+    // A session says complete and unpaid both while a bank payment is on its way and after it failed, and a webhook can
+    // arrive late: the PaymentIntent, read now, tells them apart.
+    const fresh = await stripe.retrievePaymentIntent(p.stripeKeys(), pi, { fetch: p.fetch })
+    const now = intentState(fresh)
+    if (now === 'paid') {
+      const settled = await stripe.retrieveSession(p.stripeKeys(), s.id, { fetch: p.fetch })
+      if (sessionState(settled) === 'paid') return await settleStripeSession(p, ctx, checkoutId, settled)
+    }
+    if (now === 'open' || now === 'canceled') {
+      const reason = fresh.last_payment_error?.message ?? 'The bank payment failed.'
+      return await ctx.runMutation(p.component.checkouts.settleFailed, { id: checkoutId, reason, processorCheckoutId: s.id, ...stripeDecline(fresh.last_payment_error), now: Date.now() })
+    }
+  }
   if (state === 'processing') return await closedAtProcessor(p, ctx, await ctx.runMutation(p.component.checkouts.markProcessing, { id: checkoutId, paymentRef: pi ?? undefined, now: Date.now() }))
   if (state !== 'paid') return null
   // Without an amount there is nothing safe to record; throwing makes the webhook answer 500 and Stripe retry.

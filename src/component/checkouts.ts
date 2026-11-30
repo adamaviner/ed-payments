@@ -243,7 +243,7 @@ export const failStart = mutation({
   handler: async (ctx, { id, error, now }) => {
     const c = await loadCheckout(ctx, id)
     if (c.status !== 'created') return null
-    await ctx.db.patch(c._id, { status: 'failed', lastError: error, settledAt: now })
+    await ctx.db.patch(c._id, { status: 'failed', lastError: error, settledAt: now, startFailedAt: now })
     await scheduleAbandoned(ctx, c, now)
     return null
   },
@@ -251,21 +251,23 @@ export const failStart = mutation({
 
 /** A bank payment was accepted and the money is on its way (days, for ACH). The host's onProcessing is told (e.g. to pause a deadline). */
 export const markProcessing = mutation({
-  args: { id: v.string(), paymentRef: v.optional(v.string()), method: v.optional(method), now: v.optional(v.number()) },
+  args: { id: v.string(), paymentRef: v.optional(v.string()), method: v.optional(method), now: v.number() },
   returns: v.union(v.object({ outcome: v.literal('processing'), closed: v.optional(v.array(v.string())) }), already),
   handler: async (ctx, { id, paymentRef, method, now }) => {
     const c = await loadCheckout(ctx, id)
-    // Like settlePaid, money on its way to a checkout that expired or failed is still money taken.
-    if (!SETTLEABLE.has(c.status) || c.status === 'processing') return { outcome: 'already_handled' as const, status: c.status }
-    const patch = { status: 'processing' as const, paymentRef: paymentRef ?? c.paymentRef, method: method ?? c.method, lastError: undefined }
+    // Like settlePaid, money on its way to a checkout that expired, or whose start failed, is still money taken. A
+    // payment that failed at the processor (a bounced debit, a declined capture) stays failed: a late "processing" for it is stale.
+    const stale = c.status === 'failed' && c.startFailedAt === undefined
+    if (!SETTLEABLE.has(c.status) || c.status === 'processing' || stale) return { outcome: 'already_handled' as const, status: c.status }
+    const patch = { status: 'processing' as const, paymentRef: paymentRef ?? c.paymentRef, method: method ?? c.method, lastError: undefined, lastCheckedAt: now }
     await ctx.db.patch(c._id, patch)
-    await resolveIssue(ctx, c._id, 'charge_unknown', now ?? Date.now())
+    await resolveIssue(ctx, c._id, 'charge_unknown', now)
     // The buyer cancelled it, or another payment in its chain of presses came first: the money will be
     // owed back when it arrives (settlePaid), so the sale isn't going ahead.
     if (cancelledByBuyer(c) || (await paidInChain(ctx, c))) return { outcome: 'processing' as const }
-    await scheduleProcessing(ctx, { ...c, ...patch }, now ?? Date.now())
-    await notifyHost(ctx, { ...c, ...patch }, 'onProcessing', { paymentRef: patch.paymentRef ?? null, amountCents: c.amountCents }, now ?? Date.now())
-    return { outcome: 'processing' as const, ...(await closeChain(ctx, c, now ?? Date.now())) }
+    await scheduleProcessing(ctx, { ...c, ...patch }, now)
+    await notifyHost(ctx, { ...c, ...patch }, 'onProcessing', { paymentRef: patch.paymentRef ?? null, amountCents: c.amountCents }, now)
+    return { outcome: 'processing' as const, ...(await closeChain(ctx, c, now)) }
   },
 })
 
@@ -783,13 +785,13 @@ export const createdSince = query({
   },
 })
 
-/** Not-final checkouts for sweep: every created/pending/processing row not handed to a person, oldest expiry first. */
+/** Waiting checkouts for sweep: every created or pending row not handed to a person, oldest expiry first. Processing ones are processingDue's. */
 export const due = query({
   args: { limit: v.number() },
   returns: v.array(checkoutView),
   handler: async (ctx, { limit }) => {
     const out: Doc<'checkouts'>[] = []
-    for (const status of ['created', 'pending', 'processing'] as const) {
+    for (const status of ['created', 'pending'] as const) {
       out.push(
         ...(await ctx.db
           .query('checkouts')
@@ -798,6 +800,30 @@ export const due = query({
       )
     }
     return out.map(view)
+  },
+})
+
+/** One app's payments on their way (processing) not looked at since `before`, longest first, for the sweep to read again. */
+export const processingDue = query({
+  args: { app: v.string(), before: v.number(), limit: v.number() },
+  returns: v.array(checkoutView),
+  handler: async (ctx, { app, before, limit }) => {
+    const rows = await ctx.db
+      .query('checkouts')
+      .withIndex('by_app_status_lastCheckedAt', (q) => q.eq('app', app).eq('status', 'processing').lt('lastCheckedAt', before))
+      .take(limit)
+    return rows.map(view)
+  },
+})
+
+/** The sweep is about to read a processing checkout again: noted first, so one whose read fails leaves processingDue's range too. */
+export const noteChecked = mutation({
+  args: { id: v.string(), now: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { id, now }) => {
+    const c = await loadCheckout(ctx, id)
+    if (c.status === 'processing') await ctx.db.patch(c._id, { lastCheckedAt: now })
+    return null
   },
 })
 

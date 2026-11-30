@@ -740,7 +740,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           id: string;
           method?: "card" | "ach" | "paypal";
-          now?: number;
+          now: number;
           paymentRef?: string;
         },
         | { closed?: Array<string>; outcome: "processing" }
@@ -771,11 +771,68 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         number,
         Name
       >;
+      noteChecked: FunctionReference<
+        "mutation",
+        "internal",
+        { id: string; now: number },
+        null,
+        Name
+      >;
       noteError: FunctionReference<
         "mutation",
         "internal",
         { error: string; id: string; paypalDeclinedAt?: number },
         null,
+        Name
+      >;
+      processingDue: FunctionReference<
+        "query",
+        "internal",
+        { app: string; before: number; limit: number },
+        Array<{
+          amountCents: number;
+          app: string;
+          cancelUrl: string;
+          chargeAttempts: number;
+          chargeKey: string | null;
+          context: any;
+          createdAt: number;
+          declineCode: string | null;
+          declineKind: "hard" | "soft" | "insufficient_funds" | null;
+          description: string;
+          disputed: boolean;
+          expiresAt: number;
+          id: string;
+          kind: "hosted" | "offSession" | "onSession" | "onPage";
+          lastError: string | null;
+          lastTriedAt: number | null;
+          method: "card" | "ach" | "paypal";
+          paidCents: number | null;
+          payer: { email: string; name?: string };
+          paymentMethodId: string | null;
+          paymentRef: string | null;
+          paypalDeclinedAt: number | null;
+          processor: "stripe" | "paypal";
+          processorCheckoutId: string | null;
+          processorFeeCents: number | null;
+          purpose: string;
+          ref: { id: string; type: string };
+          refundedCents: number;
+          retryOf: string | null;
+          returnUrl: string;
+          scheduleId: string | null;
+          schedulePeriod: string | null;
+          settledAt: number | null;
+          status:
+            | "created"
+            | "pending"
+            | "processing"
+            | "paid"
+            | "failed"
+            | "abandoned"
+            | "refund_needed";
+          stripeCustomerId: string | null;
+        }>,
         Name
       >;
       recordFee: FunctionReference<

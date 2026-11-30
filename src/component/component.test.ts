@@ -87,16 +87,28 @@ describe('checkouts', () => {
   test('bank payments: processing, then paid or failed (onFailed); a final row is already_handled', async () => {
     const { mutate, create, checkout, calls } = setup()
     const a = await create()
-    expect(await mutate(pay.checkouts.markProcessing, { id: a, paymentRef: 'pi_a' })).toEqual({ outcome: 'processing' })
+    expect(await mutate(pay.checkouts.markProcessing, { id: a, paymentRef: 'pi_a', now: NOW })).toEqual({ outcome: 'processing' })
     expect(await mutate(pay.checkouts.abandon, { id: a, now: NOW })).toEqual({ outcome: 'already_handled', status: 'processing' })
     expect(await mutate(pay.checkouts.settlePaid, { id: a, paymentRef: 'pi_a', paidCents: 2500, now: NOW })).toEqual({ outcome: 'paid' })
     const b = await create()
-    await mutate(pay.checkouts.markProcessing, { id: b })
+    await mutate(pay.checkouts.markProcessing, { id: b, now: NOW })
     expect(await mutate(pay.checkouts.settleFailed, { id: b, reason: 'The bank returned the debit.', now: NOW })).toEqual({ outcome: 'failed' })
     expect(await checkout(b)).toMatchObject({ status: 'failed', lastError: 'The bank returned the debit.' })
     expect((await calls('onFailed'))[0].args).toMatchObject({ checkoutId: b, reason: 'The bank returned the debit.' })
     expect(await mutate(pay.checkouts.settleFailed, { id: a, reason: 'x', now: NOW })).toEqual({ outcome: 'already_handled', status: 'paid' })
-    expect(await mutate(pay.checkouts.markProcessing, { id: a })).toEqual({ outcome: 'already_handled', status: 'paid' })
+    expect(await mutate(pay.checkouts.markProcessing, { id: a, now: NOW })).toEqual({ outcome: 'already_handled', status: 'paid' })
+  })
+
+  test('only a checkout whose start failed may become processing after failing; one that failed at the processor stays failed', async () => {
+    const { mutate, create, checkout } = setup()
+    const bounced = await create()
+    await mutate(pay.checkouts.markProcessing, { id: bounced, now: NOW })
+    await mutate(pay.checkouts.settleFailed, { id: bounced, reason: 'The bank returned the debit.', now: NOW })
+    expect(await mutate(pay.checkouts.markProcessing, { id: bounced, now: NOW })).toEqual({ outcome: 'already_handled', status: 'failed' })
+    const lost = await create()
+    await mutate(pay.checkouts.failStart, { id: lost, error: 'No answer from Stripe.', now: NOW })
+    expect(await mutate(pay.checkouts.markProcessing, { id: lost, paymentRef: 'pi_lost', now: NOW })).toEqual({ outcome: 'processing' })
+    expect(await checkout(lost)).toMatchObject({ status: 'processing', paymentRef: 'pi_lost' })
   })
 
   test('abandoned, then paid anyway (a late capture): money taken is still settled', async () => {

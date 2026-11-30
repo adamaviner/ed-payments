@@ -607,6 +607,12 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
       if (!x.card) x.paidWith = o.with ?? 'paypal'
       return webhook(paypalEvent('CHECKOUT.ORDER.APPROVED', { ...orderJson(x) }, o.eventId))
     },
+    /** A pending capture completes or is declined at PayPal, with no webhook (send captureEvent for one). */
+    captureBecomes(id: string, status: 'COMPLETED' | 'DECLINED') {
+      const x = order(id)
+      if (!x.capture) throw new Error(`fakePaypal: order ${id} isn’t captured`)
+      x.capture.status = status
+    },
     /** PAYMENT.CAPTURE.COMPLETED (or another capture event) for a captured order. */
     captureEvent(id: string, name: 'PAYMENT.CAPTURE.COMPLETED' | 'PAYMENT.CAPTURE.PENDING' | 'PAYMENT.CAPTURE.DECLINED' = 'PAYMENT.CAPTURE.COMPLETED') {
       const x = order(id)
