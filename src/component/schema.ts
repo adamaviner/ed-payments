@@ -176,7 +176,7 @@ export default defineSchema({
     .index('by_status_createdAt', ['status', 'createdAt'])
     .index('by_retryOf', ['retryOf'])
     .index('by_chargeKey', ['chargeKey'])
-    .index('by_scheduleId', ['scheduleId'])
+    .index('by_scheduleId_period', ['scheduleId', 'schedulePeriod'])
     .index('by_replacedBy', ['replacedBy'])
     .index('by_app_status_lastCheckedAt', ['app', 'status', 'lastCheckedAt']),
 

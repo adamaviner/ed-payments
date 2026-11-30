@@ -632,8 +632,7 @@ async function closeChain(ctx: MutationCtx, c: Doc<'checkouts'>, now: number): P
 async function periodPaid(ctx: QueryCtx, scheduleId: Id<'schedules'>, period: string, except?: Id<'checkouts'>): Promise<boolean> {
   const samePeriod = await ctx.db
     .query('checkouts')
-    .withIndex('by_scheduleId', (q) => q.eq('scheduleId', scheduleId))
-    .filter((q) => q.eq(q.field('schedulePeriod'), period))
+    .withIndex('by_scheduleId_period', (q) => q.eq('scheduleId', scheduleId).eq('schedulePeriod', period))
     .take(100)
   return samePeriod.some((x) => x._id !== except && (x.status === 'paid' || x.status === 'processing'))
 }
