@@ -34,7 +34,13 @@ export interface Payer {
 /** The fetch the processor code calls; tests pass a fake. */
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
-/** A processor answered with an error, or could not be reached (status 0). */
+/** How long a call to a processor may take before it is given up (and counts as not reached). */
+export const PROCESSOR_TIMEOUT_MS = 30_000
+
+/** A signal that aborts a call after PROCESSOR_TIMEOUT_MS, where the runtime has AbortSignal.timeout. */
+export const processorTimeout = (): AbortSignal | undefined => (typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(PROCESSOR_TIMEOUT_MS) : undefined)
+
+/** A processor answered with an error, or could not be reached or read (status 0). */
 export class ProcessorError extends Error {
   readonly processor: Processor
   readonly status: number
@@ -68,8 +74,8 @@ export class ProcessorError extends Error {
   }
 
   /**
-   * Worth trying again later: the processor was down, slow or rate-limiting, or (Stripe's 409) still
-   * working on another request with the same idempotency key.
+   * Worth trying again later: the processor was down, slow or rate-limiting, answered something that wasn't its JSON (a
+   * proxy's error page), or (Stripe's 409) still working on another request with the same idempotency key.
    */
   get retryable(): boolean {
     return this.status === 0 || this.status === 429 || this.status >= 500 || (this.processor === 'stripe' && this.status === 409)
