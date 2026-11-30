@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as chain from "../chain.js";
 import type * as checkouts from "../checkouts.js";
 import type * as customers from "../customers.js";
 import type * as disputes from "../disputes.js";
@@ -32,6 +33,7 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  chain: typeof chain;
   checkouts: typeof checkouts;
   customers: typeof customers;
   disputes: typeof disputes;
