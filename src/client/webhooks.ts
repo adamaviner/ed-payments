@@ -5,6 +5,7 @@
 import type { PaypalCapture, PaypalDispute, PaypalEvent, PaypalOrder, PaypalPaymentToken, PaypalRefund } from '../core/paypal.js'
 import {
   RECURRING_USAGE_PATTERN,
+  captureEventOrder,
   captureOrderId,
   moneyCents,
   orderCustomId,
@@ -16,7 +17,7 @@ import {
   verifyPaypalWebhook,
 } from '../core/paypal.js'
 import type { StripeCharge, StripeDispute, StripeEvent, StripeRefund, StripeSession } from '../core/stripe.js'
-import { STRIPE_EVENTS, parseStripeEvent, paymentIntentId, stripe, verifyStripeSignature, type StripePaymentIntent } from '../core/stripe.js'
+import { STRIPE_API_VERSION, STRIPE_EVENTS, parseStripeEvent, paymentIntentId, stripe, verifyStripeSignature, type StripePaymentIntent } from '../core/stripe.js'
 import { parseTag } from '../core/types.js'
 import type { Payments, RunActionCtx } from './index.js'
 import { onIntentEvent } from './saved.js'
@@ -77,6 +78,7 @@ export async function handleStripeWebhook(p: Payments, ctx: RunActionCtx, reques
   if (!(await verifyStripeSignature(body, request.headers.get('stripe-signature'), keys.webhookSecret, Date.now()))) return await refuse(p, ctx, 'stripe', 'bad signature', 'Bad signature')
   const event = parseStripeEvent(body)
   if (!event) return text(400, 'Not a Stripe event')
+  noteApiVersion(event.api_version)
   return await once(p, ctx, 'stripe', event.id, event.type, async () => {
     const outcome = await actOnStripe(p, ctx, event)
     // An event of a kind the library handles, for one of this app's objects, is the library's alone.
@@ -87,6 +89,21 @@ export async function handleStripeWebhook(p: Payments, ctx: RunActionCtx, reques
 }
 
 const KNOWN: ReadonlySet<string> = new Set(STRIPE_EVENTS)
+
+/** API versions already noted by this instance, so a busy endpoint says it once, not on every delivery. */
+const notedVersions = new Set<string>()
+
+/**
+ * An endpoint keeps the API version it was made with, so after an upgrade its events may be shaped for another version than
+ * the one the library reads; the CLI says so when it runs, and this says it at run time.
+ */
+function noteApiVersion(version: string | null | undefined) {
+  if (!version || version === STRIPE_API_VERSION || notedVersions.has(version)) return
+  notedVersions.add(version)
+  console.warn(
+    `payments: Stripe sends this endpoint's events in API version ${version}; the library reads ${STRIPE_API_VERSION}. Remove the endpoint at Stripe and run npx ed-payments webhooks again (then set the new STRIPE_WEBHOOK_SECRET).`,
+  )
+}
 
 async function actOnStripe(p: Payments, ctx: RunActionCtx, event: StripeEvent): Promise<Outcome> {
   const object = event.data.object
@@ -259,7 +276,7 @@ async function actOnPaypal(p: Payments, ctx: RunActionCtx, event: PaypalEvent): 
       const c = await paypalCheckout(p, ctx, capture.custom_id, captureOrderId(capture))
       if (!c) return 'foreign'
       const status = event.event_type === 'PAYMENT.CAPTURE.COMPLETED' ? 'COMPLETED' : event.event_type === 'PAYMENT.CAPTURE.PENDING' ? 'PENDING' : 'DECLINED'
-      await p.settlePaypalOrder(ctx, c.id, { id: captureOrderId(capture) ?? c.processorCheckoutId ?? '', status: 'COMPLETED', purchase_units: [{ payments: { captures: [{ ...capture, status }] } }] })
+      await p.settlePaypalOrder(ctx, c.id, captureEventOrder({ ...capture, status }, captureOrderId(capture) ?? c.processorCheckoutId ?? ''))
       return 'handled'
     }
     case 'PAYMENT.CAPTURE.REFUNDED':

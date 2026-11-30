@@ -5,6 +5,7 @@ import {
   ProcessorError,
   STRIPE_API_VERSION,
   approveUrl,
+  captureEventOrder,
   captureFee,
   captureOrderId,
   centsToDecimal,
@@ -289,6 +290,15 @@ describe('PayPal', () => {
       const r = recorder(() => Response.json(fixture(f), { status: 422 }))
       const err = await paypal.captureOrder(call(r.fetch), 'O1', 'capture-k1').catch((e: unknown) => e)
       expect(err).toMatchObject({ processor: 'paypal', status: 422, code: issue })
+    }
+  })
+
+  test('a capture event as an order says COMPLETED only for a completed capture; a pending or declined one isn’t a completed order', () => {
+    const completed = paypalEvent('PAYMENT.CAPTURE.COMPLETED').resource as unknown as PaypalCapture
+    for (const status of ['COMPLETED', 'PENDING', 'DECLINED'] as const) {
+      const order = captureEventOrder({ ...completed, status }, 'O1')
+      expect(order).toMatchObject({ id: 'O1', status: status === 'COMPLETED' ? 'COMPLETED' : 'APPROVED' })
+      expect(orderCapture(order)).toMatchObject({ id: completed.id, status })
     }
   })
 

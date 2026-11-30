@@ -481,6 +481,15 @@ export async function getOrderOrNull(c: Call, id: string): Promise<PaypalOrder |
 }
 
 /** The capture of a captured order (the first unit's first capture). */
+/**
+ * A capture from a webhook (PAYMENT.CAPTURE.*) as the order the settle path reads: its order id and the capture alone. The
+ * event doesn't say how the order stands, so it is COMPLETED only when the capture completed; a pending or declined
+ * capture is an APPROVED order (the payer approved, no money taken yet), never a completed one.
+ */
+export function captureEventOrder(capture: PaypalCapture, orderId: string): PaypalOrder {
+  return { id: orderId, status: capture.status === 'COMPLETED' ? 'COMPLETED' : 'APPROVED', purchase_units: [{ payments: { captures: [capture] } }] }
+}
+
 export function orderCapture(order: PaypalOrder): PaypalCapture | null {
   return order.purchase_units?.[0]?.payments?.captures?.[0] ?? null
 }

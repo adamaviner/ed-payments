@@ -120,6 +120,16 @@ describe('Stripe checkouts', () => {
     expect((await issues()).filter((i) => i.kind === 'webhook_refused')).toHaveLength(2)
   })
 
+  test('an event in another API version than the library reads is handled, and noted once at run time', async () => {
+    const { post, stripeCheckout } = setup()
+    const { sessionId } = await stripeCheckout()
+    const event = JSON.parse((await stripe.pay(sessionId)).body as string) as { api_version: string; id: string }
+    const old = await stripe.webhook({ ...event, api_version: '2020-08-27' } as unknown as Parameters<typeof stripe.webhook>[0])
+    expect(await post('/stripe/webhook', old)).toEqual({ status: 200, text: 'handled' })
+    await post('/stripe/webhook', await stripe.webhook({ ...event, id: 'evt_again', api_version: '2020-08-27' } as unknown as Parameters<typeof stripe.webhook>[0]))
+    expect(vi.mocked(console.warn).mock.calls.filter(([m]) => typeof m === 'string' && m.includes('API version 2020-08-27'))).toHaveLength(1)
+  })
+
   test('fix c: a session not tagged for this app, or one it doesn’t know, is answered 200 and passed on, never retried', async () => {
     const { post, calls } = setup()
     expect(await post('/stripe/webhook', await stripe.event('checkout.session.completed-foreign'))).toEqual({ status: 200, text: 'foreign' })
