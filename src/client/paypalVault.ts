@@ -22,7 +22,8 @@ import {
 import { METHOD_REMOVED } from '../core/declines.js'
 import { ProcessorError, parseTag, tagFor, type Payer, type Ref } from '../core/types.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
-import { declineOf, type SavedMethod } from './saved.js'
+import type { SavedMethod } from './saved.js'
+import { declineOf } from '../core/declines.js'
 import { errorText } from './util.js'
 
 const UNUSABLE = 'That payment method couldn’t be used. Please enter your details again.'

@@ -8,7 +8,7 @@ import { ConvexError } from 'convex/values'
 import { customerOf, intentState, savedMethodKind, savedMethodLabel, stripe, stripeFee, stripeMethodType, type StripePaymentIntent, type StripePaymentMethod } from '../core/stripe.js'
 import { getOrderOrNull, paypal, paypalTokenOf } from '../core/paypal.js'
 import { ProcessorError, tagFor, type Payer, type Processor, type Ref, type SavedMethodKind } from '../core/types.js'
-import { declineCodeOf, declineKind, type DeclineInfo } from '../core/declines.js'
+import { declineOf, stripeDecline } from '../core/declines.js'
 import { estimateProcessingFee } from '../core/fees.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
 import { chargePaypalNow, paypalMethods, removePaypalMethod, verifyPaypalOwner } from './paypalVault.js'
@@ -224,11 +224,6 @@ export async function closeAtProcessor(p: Payments, ctx: RunActionCtx, settled: 
 }
 
 const declineText = (err: ProcessorError) => (err.code === 'authentication_required' ? 'The card needs the buyer to confirm the payment, which can’t happen without them.' : err.message)
-
-/** The code and kind of a refusal, for the checkout and a schedule's retries. */
-export const declineOf = (d: DeclineInfo) => ({ declineCode: declineCodeOf(d), declineKind: declineKind(d) })
-const stripeDecline = (e: { code?: string | null; decline_code?: string | null; advice_code?: string | null } | null | undefined) =>
-  declineOf({ processor: 'stripe', code: e?.code, declineCode: e?.decline_code, adviceCode: e?.advice_code })
 
 /**
  * This checkout's PaymentIntent, found among the customer's own since it started (after a try whose

@@ -76,6 +76,13 @@ export function declineCodeOf(d: DeclineInfo): string | undefined {
   return d.code ?? d.declineCode ?? undefined
 }
 
+/** The code and kind of a refusal, for the checkout and a schedule's retries. */
+export const declineOf = (d: DeclineInfo) => ({ declineCode: declineCodeOf(d), declineKind: declineKind(d) })
+
+/** declineOf for a Stripe error object (a PaymentIntent's last_payment_error). */
+export const stripeDecline = (e: { code?: string | null; decline_code?: string | null; advice_code?: string | null } | null | undefined) =>
+  declineOf({ processor: 'stripe', code: e?.code, declineCode: e?.decline_code, adviceCode: e?.advice_code })
+
 /** The code the library records when a schedule's saved method is gone (removed by the payer or at the processor). */
 export const METHOD_REMOVED = 'METHOD_REMOVED'
 
