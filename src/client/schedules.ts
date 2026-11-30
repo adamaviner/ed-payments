@@ -14,7 +14,7 @@ import { MAX_START_OVERS, STALE_PRESS, beginScheduleFirst, paypalSavedArgs, reus
 import { chargeOffSession, chargeTarget } from './offSession.js'
 import { ensureCustomer, verifyOwner } from './saved.js'
 import { savePaypalMethod } from './paypalVault.js'
-import { cleanPayer, errorText, refuseChangedQuote, type Shown } from './util.js'
+import { cleanPayer, serverErrorText, refuseChangedQuote, type Shown } from './util.js'
 
 export type ScheduleView = NonNullable<Awaited<ReturnType<Payments['getSchedule']>>>
 
@@ -239,7 +239,7 @@ async function startScheduleCheckoutOnce<T>(
 
 /** A schedule made for a first payment that didn't start (no checkout was made for it) is removed. */
 async function discard(p: Payments, ctx: RunActionCtx, scheduleId: string) {
-  await ctx.runMutation(p.component.schedules.discard, { id: scheduleId }).catch((e: unknown) => console.warn(`payments: couldn’t discard schedule ${scheduleId}: ${errorText(e)}`))
+  await ctx.runMutation(p.component.schedules.discard, { id: scheduleId }).catch((e: unknown) => console.warn(`payments: couldn’t discard schedule ${scheduleId}: ${serverErrorText(e)}`))
 }
 
 /**
@@ -273,7 +273,7 @@ async function chargeDue(p: Payments, ctx: SchedulerCtx, scheduleId: string): Pr
   } catch (err) {
     // Thrown before a checkout existed: nothing will settle the period, so the schedule is pushed back and a person told.
     const made = await ctx.runQuery(p.component.checkouts.byChargeKey, { chargeKey: `${p.app}:${plan.key}` })
-    if (!made) await ctx.runMutation(p.component.schedules.chargeNotMade, { id: scheduleId, app: p.app, error: errorText(err), now: Date.now() })
+    if (!made) await ctx.runMutation(p.component.schedules.chargeNotMade, { id: scheduleId, app: p.app, error: serverErrorText(err), now: Date.now() })
     throw err
   }
 }
@@ -293,7 +293,7 @@ async function checkPaypalVault(p: Payments, ctx: SchedulerCtx, orderId: string)
     if (!saved) return
     await ctx.runMutation(p.component.schedules.paypalTokenCreated, { app: p.app, orderId, paypal: paypalSavedArgs(saved), now: Date.now() })
   } catch (err) {
-    console.warn(`payments: couldn’t read PayPal order ${orderId} for its saved method; trying again later: ${errorText(err)}`)
+    console.warn(`payments: couldn’t read PayPal order ${orderId} for its saved method; trying again later: ${serverErrorText(err)}`)
   }
 }
 
@@ -306,7 +306,7 @@ export async function runSchedules(p: Payments, ctx: SchedulerCtx, o: { schedule
       if (await chargeDue(p, ctx, id)) out.charged++
     } catch (err) {
       out.errors++
-      console.error(`payments: charging schedule ${id} failed: ${errorText(err)}`)
+      console.error(`payments: charging schedule ${id} failed: ${serverErrorText(err)}`)
     }
   }
   return out

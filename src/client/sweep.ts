@@ -8,7 +8,7 @@ import { ProcessorError } from '../core/types.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
 import { recheckRefund } from './refunds.js'
 import { settleIntent, sweepIntent } from './saved.js'
-import { errorText } from './util.js'
+import { serverErrorText } from './util.js'
 import { capturePaypal, settlePaypalOrder, settleStripeSession } from './hostedSettle.js'
 
 /** A PayPal checkout still pending after this long is looked at by sweep (the buyer may have approved and closed the tab). */
@@ -50,7 +50,7 @@ export async function sweep(p: Payments, ctx: RunActionCtx & { scheduler: Schedu
         continue
       }
       out.errors++
-      console.error(`payments: sweep of checkout ${c.id} failed: ${errorText(err)}`)
+      console.error(`payments: sweep of checkout ${c.id} failed: ${serverErrorText(err)}`)
     }
   }
   for (const c of await ctx.runQuery(p.component.checkouts.processingDue, { app: p.app, before: now - PROCESSING_RECHECK_MS, limit: 50 })) {
@@ -62,7 +62,7 @@ export async function sweep(p: Payments, ctx: RunActionCtx & { scheduler: Schedu
       if (after && after !== 'processing') out.settled++
     } catch (err) {
       out.errors++
-      console.error(`payments: reading processing checkout ${c.id} again failed: ${errorText(err)}`)
+      console.error(`payments: reading processing checkout ${c.id} again failed: ${serverErrorText(err)}`)
     }
   }
   for (const r of await ctx.runQuery(p.component.refunds.stuck, { before: now - REFUND_STUCK_MS, limit: 50 })) {
@@ -71,7 +71,7 @@ export async function sweep(p: Payments, ctx: RunActionCtx & { scheduler: Schedu
       out.refunds++
     } catch (err) {
       out.errors++
-      console.error(`payments: checking refund ${r.id} failed: ${errorText(err)}`)
+      console.error(`payments: checking refund ${r.id} failed: ${serverErrorText(err)}`)
     }
   }
   return out
@@ -90,7 +90,7 @@ async function sweepOne(p: Payments, ctx: RunActionCtx, c: Checkout, expired: bo
       } catch (err) {
         // Before its time, the next sweep tries again; past it, look once more and give up rather than retry for ever.
         if (!expired) throw err
-        console.warn(`payments: capturing expired PayPal order ${id} failed: ${errorText(err)}`)
+        console.warn(`payments: capturing expired PayPal order ${id} failed: ${serverErrorText(err)}`)
         outcome = 'failed'
       }
       if (!expired || !outcome) return null

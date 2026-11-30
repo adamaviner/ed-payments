@@ -130,10 +130,11 @@ export function refundViewOf(r: Doc<'refunds'>): RefundView {
 }
 
 /**
- * A thrown error as one sentence. Errors from the host's functions arrive as
+ * A host callback's thrown error as one sentence, for the checkout's lastError and the issue it opens. Errors from the
+ * host's functions arrive as
  * "Uncaught Error: <message>\n    at handler (...)"; the stack and prefix are dropped.
  */
-export function errorText(err: unknown): string {
+export function hostCallbackError(err: unknown): string {
   if (err instanceof ConvexError) return typeof err.data === 'string' ? err.data : JSON.stringify(err.data)
   const text = err instanceof Error ? err.message : String(err)
   return (text.split('\n')[0] ?? '').replace(/^Uncaught (\w*Error: )?/, '').trim() || 'Unknown error'
@@ -149,7 +150,7 @@ export async function callHost<R>(ctx: MutationCtx, handle: string, args: Record
   try {
     return { ok: true, value: await ctx.runMutation(handle as FunctionHandle<'mutation', Record<string, unknown>, R>, args) }
   } catch (err) {
-    return { ok: false, error: errorText(err) }
+    return { ok: false, error: hostCallbackError(err) }
   }
 }
 

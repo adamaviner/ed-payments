@@ -7,7 +7,7 @@ import { ProcessorError, type Method } from '../core/types.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
 import { closeAtProcessor } from './saved.js'
 import { reorder } from './hostedReuse.js'
-import { PAYPAL_DECLINED, errorText } from './util.js'
+import { PAYPAL_DECLINED, serverErrorText } from './util.js'
 
 const PAID_OR_PENDING: ReadonlySet<string> = new Set(['COMPLETED', 'PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED'])
 
@@ -62,7 +62,7 @@ export async function settleStripeSession(p: Payments, ctx: RunActionCtx, checko
       const kept = stripeFee(full)
       if (kept !== null) await ctx.runMutation(p.component.checkouts.recordFee, { id: checkoutId, processorFeeCents: kept })
     } catch (err) {
-      console.warn(`payments: couldn’t read Stripe’s fee for ${pi}: ${errorText(err)}`)
+      console.warn(`payments: couldn’t read Stripe’s fee for ${pi}: ${serverErrorText(err)}`)
     }
   }
   return res
@@ -84,7 +84,7 @@ async function paidWith(p: Payments, ctx: RunActionCtx, checkoutId: string, orde
   const read = await p
     .withPaypal(ctx, (call) => getOrderOrNull(call, orderId))
     .catch((err: unknown) => {
-      console.warn(`payments: couldn’t read PayPal order ${orderId} for how it was paid: ${errorText(err)}`)
+      console.warn(`payments: couldn’t read PayPal order ${orderId} for how it was paid: ${serverErrorText(err)}`)
       return null
     })
   return (read && orderMethod(read)) ?? undefined
@@ -199,7 +199,7 @@ export async function saveForSchedule(p: Payments, ctx: RunActionCtx, checkoutId
       await ctx.runMutation(p.component.schedules.attachMethod, { id: s.id, paypal: paypalSavedArgs(saved), now: Date.now() })
     }
   } catch (err) {
-    console.warn(`payments: schedule ${s.id} starts without a saved method: ${errorText(err)}`)
+    console.warn(`payments: schedule ${s.id} starts without a saved method: ${serverErrorText(err)}`)
   }
 }
 
@@ -274,7 +274,7 @@ export async function capturePaypal(p: Payments, ctx: RunActionCtx, checkoutId: 
 export async function orderSpent(p: Payments, ctx: RunActionCtx, c: Checkout): Promise<'reordered' | 'declined'> {
   await ctx.runMutation(p.component.checkouts.releaseCapture, { id: c.id })
   const fresh = await reorder(p, ctx, c).catch((err: unknown) => {
-    console.error(`payments: a new PayPal order for checkout ${c.id} failed: ${errorText(err)}`)
+    console.error(`payments: a new PayPal order for checkout ${c.id} failed: ${serverErrorText(err)}`)
     return null
   })
   await ctx.runMutation(p.component.checkouts.noteError, { id: c.id, error: PAYPAL_DECLINED })

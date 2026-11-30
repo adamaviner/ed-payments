@@ -22,7 +22,7 @@ import { parseTag } from '../core/types.js'
 import type { Payments, RunActionCtx } from './index.js'
 import { onIntentEvent } from './saved.js'
 import { capturePaypal, settlePaypalOrder, settleStripeSession } from './hostedSettle.js'
-import { errorText, paypalRefundState, stripeRefundState } from './util.js'
+import { serverErrorText, paypalRefundState, stripeRefundState } from './util.js'
 
 /** What the app does with Stripe events the library doesn't know, or for objects that aren't this app's. */
 export type UnhandledStripeEvent = (ctx: RunActionCtx, event: StripeEvent) => Promise<void>
@@ -51,7 +51,7 @@ async function refuse(p: Payments, ctx: RunActionCtx, processor: 'stripe' | 'pay
   try {
     await ctx.runMutation(p.component.issues.webhookRefused, { processor, detail: `${name} webhook refused: ${why}. ${REFUSED_HINT[processor]}`, now: Date.now() })
   } catch (err) {
-    console.error(`payments: couldn’t record a refused ${name} webhook: ${errorText(err)}`)
+    console.error(`payments: couldn’t record a refused ${name} webhook: ${serverErrorText(err)}`)
   }
   return text(400, answer)
 }
@@ -65,7 +65,7 @@ async function once(p: Payments, ctx: RunActionCtx, processor: 'stripe' | 'paypa
     await ctx.runMutation(p.component.events.finish, { processor, eventId: id, outcome })
     return text(200, outcome)
   } catch (err) {
-    console.error(`payments: ${processor} event ${id} (${type}) failed, the processor will retry: ${errorText(err)}`)
+    console.error(`payments: ${processor} event ${id} (${type}) failed, the processor will retry: ${serverErrorText(err)}`)
     return text(500, 'Failed; will be retried')
   }
 }
@@ -241,7 +241,7 @@ export async function handlePaypalWebhook(p: Payments, ctx: RunActionCtx, reques
     verified = await p.withPaypal(ctx, (call) => verifyPaypalWebhook(keys, call.token, request.headers, body, { fetch: p.fetch }))
   } catch (err) {
     // PayPal couldn't be asked: not the sender's fault, so let it retry.
-    console.error(`payments: couldn’t verify PayPal event ${event.id}: ${errorText(err)}`)
+    console.error(`payments: couldn’t verify PayPal event ${event.id}: ${serverErrorText(err)}`)
     return text(500, 'Couldn’t verify; will be retried')
   }
   if (!verified) return await refuse(p, ctx, 'paypal', 'bad signature', 'Bad signature')

@@ -6,7 +6,7 @@ import { getOrderOrNull, orderCapture, moneyCents, searchTransactions, type Payp
 import { allPages, intentState, paymentIntentId, sessionState, stripe } from '../core/stripe.js'
 import { ProcessorError, parseTag, type Processor } from '../core/types.js'
 import type { CheckoutView, Payments, RunActionCtx } from './index.js'
-import { errorText, paypalRefundState, stripeRefundState } from './util.js'
+import { serverErrorText, paypalRefundState, stripeRefundState } from './util.js'
 
 const DAY = 24 * 60 * 60_000
 const MAX_PAGES = 20
@@ -56,7 +56,7 @@ export async function reconcile(p: Payments, ctx: RunActionCtx, days: number): P
       await fn()
     } catch (err) {
       out.errors++
-      console.error(`payments: reconcile ${what} failed: ${errorText(err)}`)
+      console.error(`payments: reconcile ${what} failed: ${serverErrorText(err)}`)
     }
   }
   if (p.options.stripe?.()) await guard('Stripe', () => stripeSide(p, ctx, since, ours, out, sync))

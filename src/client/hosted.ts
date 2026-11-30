@@ -8,7 +8,7 @@ import { stripe } from '../core/stripe.js'
 import { isMethodFor, tagFor, type Method } from '../core/types.js'
 import type { EmbeddedPayment, OnPagePayment, Payments, RunActionCtx, StartArgs, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
 import { PAID_SENTENCE, attachStarted, reuseOrClose } from './hostedReuse.js'
-import { cleanPayer, errorText, refuseChangedQuote, withParam } from './util.js'
+import { cleanPayer, serverErrorText, refuseChangedQuote, withParam } from './util.js'
 
 const DEFAULT_EXPIRY_MS = 3 * 60 * 60_000
 
@@ -98,8 +98,8 @@ async function begin(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown>, save
     if (made.onPage) return { checkoutId, onPage: made.onPage, reused: false }
     return made.embedded ? { checkoutId, embedded: made.embedded } : { checkoutId, redirectUrl: made.url }
   } catch (err) {
-    await ctx.runMutation(p.component.checkouts.failStart, { id: checkoutId, error: errorText(err), now: Date.now() })
-    console.error(`payments: starting ${a.processor} checkout ${checkoutId} failed: ${errorText(err)}`)
+    await ctx.runMutation(p.component.checkouts.failStart, { id: checkoutId, error: serverErrorText(err), now: Date.now() })
+    console.error(`payments: starting ${a.processor} checkout ${checkoutId} failed: ${serverErrorText(err)}`)
     throw new ConvexError(`${a.processor === 'stripe' ? 'Stripe' : 'PayPal'} couldn’t start the payment just now. Please try again in a moment.`)
   }
 }

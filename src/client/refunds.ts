@@ -6,7 +6,7 @@ import { paypal } from '../core/paypal.js'
 import { stripe } from '../core/stripe.js'
 import { ProcessorError, tagFor, type Processor } from '../core/types.js'
 import type { Payments, RefundView, RunActionCtx } from './index.js'
-import { errorText, paypalRefundState, stripeRefundState, type RefundState } from './util.js'
+import { serverErrorText, paypalRefundState, stripeRefundState, type RefundState } from './util.js'
 import { refundKey } from '../core/keys.js'
 
 /** See Payments.sendRefund; pushRefund is the processor call. */
@@ -39,7 +39,7 @@ export async function pushRefund(p: Payments, ctx: RunActionCtx, r: { refundId: 
     }
   } catch (err) {
     const unknown = !(err instanceof ConvexError) && !(err instanceof ProcessorError && !err.retryable)
-    await finish({ ok: false, done: false, unknown, error: errorText(err) })
+    await finish({ ok: false, done: false, unknown, error: serverErrorText(err) })
     return
   }
   if (made.state === 'failed') await finish({ ok: false, done: false, processorRefundId: made.id, error: made.error })

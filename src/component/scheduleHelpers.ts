@@ -3,7 +3,7 @@ import { ConvexError } from 'convex/values'
 import type { FunctionHandle } from 'convex/server'
 import type { Doc, Id } from './_generated/dataModel.js'
 import { type MutationCtx, type QueryCtx } from './_generated/server.js'
-import { errorText, openIssue } from './lib.js'
+import { hostCallbackError, openIssue } from './lib.js'
 import { chargeTimeOf, firstChargeFrom, periodOf, shiftPeriod } from '../core/schedule.js'
 import { scheduleBase } from './scheduleView.js'
 
@@ -42,7 +42,7 @@ export async function tellHost(ctx: MutationCtx, id: Id<'schedules'>, name: 'onC
   try {
     await ctx.runMutation(handle as FunctionHandle<'mutation', Record<string, unknown>, unknown>, { ...scheduleBase(s), ...args })
   } catch (err) {
-    await openIssue(ctx, { kind: 'callback_failed', key: `schedule:${s._id}:${name}`, checkoutId, processor: s.processor, detail: `schedule ${name} failed: ${errorText(err)}`, now })
+    await openIssue(ctx, { kind: 'callback_failed', key: `schedule:${s._id}:${name}`, checkoutId, processor: s.processor, detail: `schedule ${name} failed: ${hostCallbackError(err)}`, now })
   }
 }
 

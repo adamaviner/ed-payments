@@ -12,7 +12,7 @@ import { METHOD_REMOVED, declineOf, stripeDecline } from '../core/declines.js'
 import { estimateProcessingFee } from '../core/fees.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
 import { chargePaypalNow, paypalMethods, removePaypalMethod, verifyPaypalOwner } from './paypalVault.js'
-import { errorText, withParam } from './util.js'
+import { serverErrorText, withParam } from './util.js'
 import { saveForSchedule, settlePaypalOrder } from './hostedSettle.js'
 
 export interface SavedMethod {
@@ -159,7 +159,7 @@ export async function removeSavedMethod(p: Payments, ctx: RunActionCtx, a: { own
   try {
     await stripe.detachPaymentMethod(p.stripeKeys(), m.paymentMethodId, { fetch: p.fetch })
   } catch (err) {
-    console.warn(`payments: couldn’t detach ${m.paymentMethodId} at Stripe (hidden here instead): ${errorText(err)}`)
+    console.warn(`payments: couldn’t detach ${m.paymentMethodId} at Stripe (hidden here instead): ${serverErrorText(err)}`)
   }
   await ctx.runMutation(p.component.customers.removeMethod, { stripePaymentMethodId: m.paymentMethodId, now: Date.now() })
 }
@@ -170,7 +170,7 @@ async function full(p: Payments, pi: StripePaymentIntent): Promise<StripePayment
   try {
     return await stripe.paymentIntentWithMethod(p.stripeKeys(), pi.id, { fetch: p.fetch })
   } catch (err) {
-    console.warn(`payments: couldn’t read ${pi.id} in full: ${errorText(err)}`)
+    console.warn(`payments: couldn’t read ${pi.id} in full: ${serverErrorText(err)}`)
     return pi
   }
 }
@@ -219,7 +219,7 @@ export async function closeAtProcessor(p: Payments, ctx: RunActionCtx, settled: 
       if (c.kind === 'onPage') await stripe.cancelPaymentIntent(p.stripeKeys(), c.processorCheckoutId, { fetch: p.fetch })
       else await stripe.expireSession(p.stripeKeys(), c.processorCheckoutId, { fetch: p.fetch })
     } catch (err) {
-      console.warn(`payments: couldn’t close ${c.processorCheckoutId} at Stripe after another payment in its chain came first: ${errorText(err)}`)
+      console.warn(`payments: couldn’t close ${c.processorCheckoutId} at Stripe after another payment in its chain came first: ${serverErrorText(err)}`)
     }
   }
 }
@@ -306,8 +306,8 @@ export async function chargeNow(p: Payments, ctx: RunActionCtx & { scheduler: Sc
     if (err instanceof ProcessorError && err.declined)
       return void (await failed(declineText(err), err.paymentIntent?.id, declineOf({ processor: 'stripe', code: err.code, declineCode: err.declineCode, adviceCode: err.adviceCode })))
     const retry = err instanceof ProcessorError && err.retryable
-    console.warn(`payments: charge of ${c.id} (try ${attempts + 1}) ${retry ? 'will be retried' : 'needs a person'}: ${errorText(err)}`)
-    return await note(errorText(err), retry, err instanceof ProcessorError ? err.paymentIntent?.id : undefined)
+    console.warn(`payments: charge of ${c.id} (try ${attempts + 1}) ${retry ? 'will be retried' : 'needs a person'}: ${serverErrorText(err)}`)
+    return await note(serverErrorText(err), retry, err instanceof ProcessorError ? err.paymentIntent?.id : undefined)
   }
   if (await settleIntent(p, ctx, c, pi)) return
   await note(`Stripe left the charge ${pi.status}.`, false, pi.id)
@@ -449,8 +449,8 @@ export async function retryOnSession(p: Payments, ctx: RunActionCtx, a: { checko
     if (!pi.client_secret) throw new Error('Stripe returned no client secret.')
     return { checkoutId: id, clientSecret: pi.client_secret }
   } catch (err) {
-    await ctx.runMutation(p.component.checkouts.failStart, { id, error: errorText(err), now: Date.now() })
-    console.error(`payments: starting the on-session payment ${id} failed: ${errorText(err)}`)
+    await ctx.runMutation(p.component.checkouts.failStart, { id, error: serverErrorText(err), now: Date.now() })
+    console.error(`payments: starting the on-session payment ${id} failed: ${serverErrorText(err)}`)
     throw new ConvexError('Stripe couldn’t start the payment just now. Please try again in a moment.')
   }
 }
@@ -478,8 +478,8 @@ export async function retryWithPaypal(
     await ctx.runMutation(p.component.checkouts.attach, { id, processorCheckoutId: order.id })
     return { checkoutId: id, embedded: { processor: 'paypal', orderId: order.id, clientId, returnUrl: withToken(order.id) } }
   } catch (err) {
-    await ctx.runMutation(p.component.checkouts.failStart, { id, error: errorText(err), now: Date.now() })
-    console.error(`payments: starting the PayPal payment ${id} failed: ${errorText(err)}`)
+    await ctx.runMutation(p.component.checkouts.failStart, { id, error: serverErrorText(err), now: Date.now() })
+    console.error(`payments: starting the PayPal payment ${id} failed: ${serverErrorText(err)}`)
     throw new ConvexError('PayPal couldn’t start the payment just now. Please try again in a moment.')
   }
 }

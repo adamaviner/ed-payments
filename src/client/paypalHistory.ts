@@ -4,7 +4,7 @@ import { ConvexError } from 'convex/values'
 import { paypalActivityUrl, searchActivity, type PaypalActivity } from '../core/paypal.js'
 import { ProcessorError } from '../core/types.js'
 import type { Payments, RunActionCtx } from './index.js'
-import { errorText } from './util.js'
+import { serverErrorText } from './util.js'
 
 const DAY = 24 * 60 * 60 * 1000
 /** PayPal refuses a window longer than 31 days. */
@@ -65,7 +65,7 @@ async function searchAll(p: Payments, ctx: RunActionCtx, windows: { start: numbe
 function refusal(err: unknown): never {
   if (err instanceof ProcessorError && err.processor === 'paypal' && err.status === 403)
     throw new ConvexError('PayPal refused the search: switch on “Transaction search” for the PayPal REST app (it can take a few hours to apply).')
-  throw new ConvexError(`PayPal’s search failed: ${errorText(err)}`)
+  throw new ConvexError(`PayPal’s search failed: ${serverErrorText(err)}`)
 }
 
 /** Every transaction in the range whose other party is `email` (payments in, refunds and payments out), newest first. */

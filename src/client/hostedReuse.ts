@@ -10,7 +10,7 @@ import { createPaypalOrder, paypalPayment, startPaypal, startStripe } from './ho
 import { cancel } from './hostedReturn.js'
 import { orderPaid, settlePaypalOrder } from './hostedSettle.js'
 import { anchorDayOf } from '../core/schedule.js'
-import { cleanPayer, errorText } from './util.js'
+import { cleanPayer, serverErrorText } from './util.js'
 import { sameValue } from '../core/values.js'
 
 /** A new PayPal order for an on-page checkout, under the same checkout: no new start is counted. Returns its id, or null when the checkout has moved on. */
@@ -79,7 +79,7 @@ export async function reuseOrClose(
     return await reuseOrCloseChecked(p, ctx, c, want)
   } catch (err) {
     if (err instanceof ConvexError) throw err
-    console.error(`payments: replacing checkout ${replaces} failed: ${errorText(err)}`)
+    console.error(`payments: replacing checkout ${replaces} failed: ${serverErrorText(err)}`)
     throw new ConvexError(`${want.processor === 'stripe' ? 'Stripe' : 'PayPal'} couldn’t start the payment just now. Please try again in a moment.`)
   }
 }

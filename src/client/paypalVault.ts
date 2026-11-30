@@ -24,7 +24,7 @@ import { ProcessorError, parseTag, tagFor, type Payer, type Ref } from '../core/
 import type { Checkout, Payments, RunActionCtx } from './index.js'
 import type { SavedMethod } from './saved.js'
 import { declineOf } from '../core/declines.js'
-import { errorText } from './util.js'
+import { serverErrorText } from './util.js'
 import { settlePaypalOrder } from './hostedSettle.js'
 
 const UNUSABLE = 'That payment method couldn’t be used. Please enter your details again.'
@@ -87,7 +87,7 @@ export async function setupPaypalMethod(
     )
     return { setupTokenId: token.id, clientId: keys.clientId }
   } catch (err) {
-    console.error(`payments: making a PayPal setup token failed: ${errorText(err)}`)
+    console.error(`payments: making a PayPal setup token failed: ${serverErrorText(err)}`)
     throw new ConvexError('PayPal couldn’t start saving a payment method just now. Please try again in a moment.')
   }
 }
@@ -127,7 +127,7 @@ export async function savePaypalMethod(p: Payments, ctx: RunActionCtx, a: { owne
   if (checked === 'FAILED') {
     await p
       .withPaypal(ctx, (call) => paypal.deletePaymentToken(call, token.id))
-      .catch((err: unknown) => console.warn(`payments: couldn’t delete unverified PayPal token ${token.id}: ${errorText(err)}`))
+      .catch((err: unknown) => console.warn(`payments: couldn’t delete unverified PayPal token ${token.id}: ${serverErrorText(err)}`))
     throw new ConvexError(NOT_VERIFIED)
   }
   const what = paymentTokenLabel(token)
@@ -249,8 +249,8 @@ export async function chargePaypalNow(p: Payments, ctx: RunActionCtx & { schedul
       return
     }
     const retry = err instanceof ProcessorError && err.retryable
-    console.warn(`payments: PayPal charge of ${c.id} (try ${c.chargeAttempts + 1}) ${retry ? 'will be retried' : 'needs a person'}: ${errorText(err)}`)
-    return await note(errorText(err), retry)
+    console.warn(`payments: PayPal charge of ${c.id} (try ${c.chargeAttempts + 1}) ${retry ? 'will be retried' : 'needs a person'}: ${serverErrorText(err)}`)
+    return await note(serverErrorText(err), retry)
   }
   if (await settleCharge(p, ctx, c, order)) return
   await note(`PayPal left the charge ${order.status}.`, false, order.id)
