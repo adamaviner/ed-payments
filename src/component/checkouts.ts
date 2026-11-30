@@ -154,9 +154,9 @@ const forThing = (ctx: QueryCtx, t: Thing, status: Doc<'checkouts'>['status']) =
  * counts: not owed back); null when none did. A refund_needed one was turned away (the app refused it, the amount was
  * wrong, the buyer cancelled, or another payment came first, which is found itself), so it doesn't pay the thing.
  */
-async function paidForRef(ctx: QueryCtx, t: Thing): Promise<'paid' | 'processing' | null> {
-  for await (const x of forThing(ctx, t, 'paid')) if (started(x) && x.refundedCents < (x.paidCents ?? x.amountCents) && !(await scheduleEnded(ctx, x))) return 'paid'
-  for await (const x of forThing(ctx, t, 'processing')) if (started(x) && counts(x)) return 'processing'
+async function paidForRef(ctx: QueryCtx, t: Thing, except?: Id<'checkouts'>): Promise<'paid' | 'processing' | null> {
+  for await (const x of forThing(ctx, t, 'paid')) if (x._id !== except && started(x) && x.refundedCents < (x.paidCents ?? x.amountCents) && !(await scheduleEnded(ctx, x))) return 'paid'
+  for await (const x of forThing(ctx, t, 'processing')) if (x._id !== except && started(x) && counts(x)) return 'processing'
   return null
 }
 
@@ -550,7 +550,13 @@ async function paidElsewhere(ctx: MutationCtx, c: Doc<'checkouts'>): Promise<boo
     .withIndex('by_retryOf', (q) => q.eq('retryOf', rootId))
     .take(50)
   if (siblings.some(isPaid)) return true
-  return !!c.scheduleId && !!c.schedulePeriod && (await periodPaid(ctx, c.scheduleId, c.schedulePeriod, c._id))
+  if (c.scheduleId && c.schedulePeriod && (await periodPaid(ctx, c.scheduleId, c.schedulePeriod, c._id))) return true
+  // A started payment outside any chain (its checkout had closed before the next start) still pays the thing once: one
+  // another start paid, or a schedule for the thing other than its own, came first.
+  if (!started(c)) return false
+  if (await paidForRef(ctx, c, c._id)) return true
+  const schedule = await scheduleForThing(ctx, c)
+  return !!schedule && schedule._id !== c.scheduleId
 }
 
 /**

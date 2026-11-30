@@ -1435,3 +1435,18 @@ describe('payments on their way (processing)', () => {
     expect([(await status(bank.checkoutId)).status, (await status(checkoutId)).status]).toEqual(['failed', 'paid'])
   })
 })
+
+describe('one payment per thing, late money', () => {
+  test('a payment arriving on an expired checkout after another checkout paid the thing is owed back', async () => {
+    const { post, status, calls, stripeCheckout } = setup()
+    const a = await stripeCheckout()
+    await post('/stripe/webhook', await stripe.expire(a.sessionId))
+    expect((await status(a.checkoutId)).status).toBe('abandoned')
+    const b = await stripeCheckout()
+    await post('/stripe/webhook', await stripe.pay(b.sessionId))
+    expect((await status(b.checkoutId)).status).toBe('paid')
+    await post('/stripe/webhook', await stripe.pay(a.sessionId))
+    expect(await status(a.checkoutId)).toMatchObject({ status: 'refund_needed', lastError: 'This was already paid by another payment.' })
+    expect(await calls('onPaid')).toHaveLength(1)
+  })
+})
