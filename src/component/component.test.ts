@@ -203,6 +203,20 @@ describe('refunds', () => {
     await expect(mutate(pay.refunds.markManual, { refundId: d, now: NOW })).rejects.toThrow(/already dismissed/)
   })
 
+  test('a hand refund is linked only to a processor refund that is done: one pending, then failed, leaves it unlinked for the real one', async () => {
+    const { mutate, read, paid, checkout } = setup()
+    const id = await paid()
+    const r = await mutate(pay.refunds.request, { checkoutId: id, amountCents: 500, reason: 'x', now: NOW })
+    await mutate(pay.refunds.markManual, { refundId: r, by: 'admin', now: NOW })
+    const ext = { processor: 'stripe' as const, paymentRef: `pi_${id}`, amountCents: 500, now: NOW }
+    await mutate(pay.refunds.recordExternal, { ...ext, processorRefundId: 're_pending', state: 'pending' })
+    await mutate(pay.refunds.recordExternal, { ...ext, processorRefundId: 're_pending', state: 'failed' })
+    expect(await read(pay.refunds.get, { refundId: r })).toMatchObject({ status: 'manual', processorRefundId: null })
+    expect(await mutate(pay.refunds.recordExternal, { ...ext, processorRefundId: 're_real', state: 'done' })).toBe('updated')
+    expect(await read(pay.refunds.get, { refundId: r })).toMatchObject({ status: 'manual', processorRefundId: 're_real' })
+    expect((await checkout(id)).refundedCents).toBe(500)
+  })
+
   test('refunded in the dashboard, webhook first, then marked done by hand: closed against the external refund, not counted twice', async () => {
     const { mutate, read, create, checkout, calls } = setup()
     const id = await create({ context: { paid: { refuse: 'Sold out' } } })
