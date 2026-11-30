@@ -36,7 +36,7 @@ the v0.2 plan ("own all payment paths, bids included").
 - Quote and fees: `src/core/fees.ts`
 - Saved methods + off-session charges: `src/client/saved.ts` (`chargeNow`), recording one and which processor charges a method `src/client/offSession.ts` (`chargeOffSession`, `chargeTarget`); PayPal vault: `src/client/paypalVault.ts`
 - Monthly schedules: `src/component/schedules.ts` (the registered functions; helpers in `scheduleView.ts` the view, `scheduleHelpers.ts` host callbacks and restart, `schedulePeriods.ts` a period's checkout, payment, failure and retry, `scheduleMethod.ts` the saved method) + `src/client/schedules.ts` (charging)
-- Admin functions: `src/client/api.ts` (`adminApi` / `publicApi` / `worker`); admin page: `src/react/PaymentsAdminPage.tsx`
+- Admin functions: `src/client/adminApi.ts` (`adminApi`, built by area: `refundsAdmin`, `issuesAdmin`, `checkoutsAdmin`, `chargesAdmin`; who may: `admin` / `requester` / `stepUp`); `publicApi` / `worker` in `src/client/api.ts`; admin page: `src/react/PaymentsAdminPage.tsx`
 - Idempotency keys: refunds `core/keys.ts` `refundKey` (component and client both), off-session charges `chargeKey` "<app>:<key>",
   schedule charges "schedule-<id>-<period>[-n]" (`src/component/schedules.ts` `claim`)
 - One schedule per thing: `src/component/scheduleHelpers.ts` `scheduleForThing`, used by `schedules.create`, `checkouts.createForRef`
