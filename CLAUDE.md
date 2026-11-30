@@ -37,6 +37,12 @@ the v0.2 plan ("own all payment paths, bids included").
 - Saved methods + off-session charges: `src/client/saved.ts`; PayPal vault: `src/client/paypalVault.ts`
 - Monthly schedules: `src/component/schedules.ts` (the registered functions; helpers in `scheduleView.ts` the view, `scheduleHelpers.ts` host callbacks and restart, `schedulePeriods.ts` a period's checkout, payment, failure and retry, `scheduleMethod.ts` the saved method) + `src/client/schedules.ts` (charging)
 - Admin functions: `src/client/api.ts` (`adminApi` / `publicApi` / `worker`); admin page: `src/react/PaymentsAdminPage.tsx`
+- Idempotency keys: refunds `core/keys.ts` `refundKey` (component and client both), off-session charges `chargeKey` "<app>:<key>",
+  schedule charges "schedule-<id>-<period>[-n]" (`src/component/schedules.ts` `claim`)
+- One schedule per thing: `src/component/scheduleHelpers.ts` `scheduleForThing`, used by `schedules.create`, `checkouts.createForRef`
+  and `paidElsewhere`; declines and their codes: `src/core/declines.ts` (`declineOf`, `stripeDecline`)
+- The sweep's scans: `checkouts.due` (waiting checkouts), `offSessionDue` (off-session charges by last try), `processingDue`
+  (payments on their way, every six hours); a schedule the worker can't charge: `schedules.chargeNotMade` (`schedule_error`)
 - Fakes: `src/testing/fake{Stripe,Paypal}.ts`; every route they answer and every webhook they make has a line in
   `src/testing/contract.test.ts` (`drift` in `src/testing/drift.ts`)
 
@@ -44,6 +50,17 @@ the v0.2 plan ("own all payment paths, bids included").
 
 - One payment per thing (an app's ref and purpose): a start (start, startScheduleCheckout, any ui) without replaces refuses a thing paid (not refunded in full) or on its way (a schedule's paid first payment stops counting once that schedule is cancelled: scheduleEnded), and takes its open checkout as replaces, decided in the transaction that would make the new one (checkouts.createForRef). Off-session charges and retries keep their own keys and don't count. Paying in parts is a purpose per part or a ref per part.
 - A second payment for the same retry chain, the same schedule period OR the same chain of presses (replaces) settles as refund_needed. In a chain of presses the first payment to settle is the one paid, even on a replaced checkout, and the others are closed. The app's onPaid refusing a second payment is the backstop.
+- One live schedule per thing (app, ref, purpose): `startSchedule` again returns the thing's schedule when every field matches
+  and refuses otherwise; `start` and `startScheduleCheckout` count a schedule for the thing as paid. A lapsed one counts (it can
+  start again); a cancelled one doesn't.
+- A schedule's retries are the plain retry days after the period's first failure, for every decline kind: each later than the
+  one before, and never sooner than an hour from now (`failPeriod`), so a period is never charged twice within the hour.
+- A row the worker can't act on (a throw before a checkout exists, a processor 404) leaves the scanned range: pushed back with
+  an issue opened (`schedule_error`), or closed (an expired checkout gone at the processor), never only logged.
+- A processing payment is read again from the processor until it settles (the sweep, every six hours); only failStart's failed
+  rows (`startFailedAt`) may become processing, so a late "processing" never revives a payment that failed.
+- Webhook refusals are logged and raise an issue; nothing that affects money fails silently. A list read up to a page cap says
+  `truncated` or throws; a search that can't be complete (PayPal's give-up) refuses rather than reading as "nothing paid".
 - State flags are fields, never `lastError` text.
 - Index scans use cursors; a row that is skipped must leave the scanned range.
 
