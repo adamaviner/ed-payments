@@ -1073,6 +1073,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         } | null,
         Name
       >;
+      ownedMethod: FunctionReference<
+        "query",
+        "internal",
+        {
+          app: string;
+          owner: { id: string; type: string };
+          stripePaymentMethodId: string;
+        },
+        | { kind: "card" | "ach"; state: "owned" }
+        | { state: "removed" | "not_theirs" },
+        Name
+      >;
       paypalCustomer: FunctionReference<
         "query",
         "internal",

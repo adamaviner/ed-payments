@@ -8,7 +8,7 @@ import { ConvexError } from 'convex/values'
 import { customerOf, intentState, savedMethodKind, savedMethodLabel, stripe, stripeFee, stripeMethodType, type StripePaymentIntent, type StripePaymentMethod } from '../core/stripe.js'
 import { getOrderOrNull, paypal, paypalTokenOf } from '../core/paypal.js'
 import { ProcessorError, tagFor, type Payer, type Processor, type Ref, type SavedMethodKind } from '../core/types.js'
-import { declineOf, stripeDecline } from '../core/declines.js'
+import { METHOD_REMOVED, declineOf, stripeDecline } from '../core/declines.js'
 import { estimateProcessingFee } from '../core/fees.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
 import { chargePaypalNow, paypalMethods, removePaypalMethod, verifyPaypalOwner } from './paypalVault.js'
@@ -272,6 +272,19 @@ export async function chargeNow(p: Payments, ctx: RunActionCtx & { scheduler: Sc
     ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason, declined: true, processorCheckoutId: piId, ...d, now: Date.now() })
   if (c.processor === 'paypal') return await chargePaypalNow(p, ctx, c, note)
   if (!c.stripeCustomerId || !c.paymentMethodId || !c.chargeKey) return await note('The charge is missing its customer or payment method.', false)
+  // Removed since the charge was recorded (a retry, a charge queued before): never sent to Stripe, even if its detach failed.
+  const saved = await ctx.runQuery(p.component.customers.method, { stripePaymentMethodId: c.paymentMethodId })
+  if (saved?.removed) {
+    await ctx.runMutation(p.component.checkouts.settleFailed, {
+      id: c.id,
+      reason: 'The payer removed this payment method.',
+      declined: true,
+      declineCode: METHOD_REMOVED,
+      declineKind: 'hard',
+      now: Date.now(),
+    })
+    return
+  }
 
   let pi: StripePaymentIntent
   try {

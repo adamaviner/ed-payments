@@ -154,6 +154,9 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
   function confirmWith(pi: StripePaymentIntent, pmId: string): { status: number; body: unknown } {
     const m = methods.get(pmId)
     if (!m) return { status: 400, body: { error: { type: 'invalid_request_error', code: 'resource_missing', message: `No such PaymentMethod: '${pmId}'` } } }
+    // A method attached to another Customer can't pay this Customer's intent.
+    if (m.pm.customer && typeof pi.customer === 'string' && m.pm.customer !== pi.customer)
+      return { status: 400, body: { error: { type: 'invalid_request_error', message: `The PaymentMethod ${pmId} does not belong to the Customer you supplied ${pi.customer}.` } } }
     pi.payment_method = pmId
     if (m.behaviour === 'decline' || m.behaviour === 'auth' || m.behaviour === 'insufficient' || m.behaviour === 'lost') {
       const err = fixture(m.behaviour === 'auth' ? stripeObjectFixtures.errorAuthenticationRequired : stripeObjectFixtures.errorCardDeclined) as unknown as { error: Record<string, unknown> }

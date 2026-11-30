@@ -42,7 +42,7 @@ import {
 } from '../core/fees.js'
 import { PAYPAL_LIVE_API, PAYPAL_SANDBOX_API, paypalToken, paypalTokenOf, type PaypalKeys, type PaypalOrder } from '../core/paypal.js'
 import type { StripeKeys, StripeSession } from '../core/stripe.js'
-import { METHOD_NOT_SAVED } from '../core/declines.js'
+import { METHOD_NOT_SAVED, METHOD_REMOVED } from '../core/declines.js'
 import { accountFingerprint, decryptToken, encryptToken } from '../core/tokenCrypt.js'
 import { ProcessorError, type Fetch, type Method, type Payer, type Processor, type Ref, type SavedMethodKind } from '../core/types.js'
 import { adminApi, publicApi, worker, type AdminApiOptions } from './api.js'
@@ -672,7 +672,7 @@ export class Payments<C extends GenericValidator = GenericValidator> {
     // A schedule checks its method when it starts or changes; there a method not saved stays a refusal.
     if ('notSaved' in target && schedule) throw new ConvexError(target.notSaved)
     // Recorded as a failed charge rather than thrown, so the app's failed path runs and the payer can pay on its page (retryOnSession / retryWithPaypal).
-    const failed = 'notSaved' in target ? { reason: target.notSaved, declineCode: METHOD_NOT_SAVED } : undefined
+    const failed = 'notSaved' in target ? { reason: target.notSaved, declineCode: target.code } : undefined
     const now = Date.now()
     const site = this.url('/')
     const made = await ctx.runMutation(this.component.checkouts.createCharge, {
@@ -711,19 +711,26 @@ export class Payments<C extends GenericValidator = GenericValidator> {
   }
 
   /** chargeTarget, saying why when the method isn't saved for the owner (with the processor it would have been). */
-  private async savedTarget(ctx: RunQueryCtx, a: { owner: Ref; paymentMethodId: string; stripeCustomerId?: string }): Promise<ChargeTarget | (ChargeTarget & { notSaved: string })> {
+  private async savedTarget(ctx: RunQueryCtx, a: { owner: Ref; paymentMethodId: string; stripeCustomerId?: string }): Promise<ChargeTarget | (ChargeTarget & { notSaved: string; code: string })> {
+    const notTheirs = 'That payment method isn’t saved for this payer.'
+    const removed = 'The payer removed this payment method.'
     const tokenId = paypalTokenOf(a.paymentMethodId)
     if (tokenId) {
       const found = await ctx.runQuery(this.component.customers.paypalMethod, { paymentTokenId: tokenId })
       if (!found || found.app !== this.app || found.owner.type !== a.owner.type || found.owner.id !== a.owner.id)
-        return { processor: 'paypal', method: 'card', notSaved: 'That payment method isn’t saved for this payer.' }
+        return { processor: 'paypal', method: 'card', notSaved: notTheirs, code: METHOD_NOT_SAVED }
+      if (found.method.removed) return { processor: 'paypal', method: found.method.kind, notSaved: removed, code: METHOD_REMOVED }
       return { processor: 'paypal', method: found.method.kind }
     }
     const customer = await ctx.runQuery(this.component.customers.byOwner, { app: this.app, owner: a.owner })
     const stripeCustomerId = customer?.stripeCustomerId ?? a.stripeCustomerId
-    if (!stripeCustomerId) return { processor: 'stripe', method: 'card', notSaved: 'This payer has no saved payment method here.' }
-    const method = await ctx.runQuery(this.component.customers.method, { stripePaymentMethodId: a.paymentMethodId })
-    return { processor: 'stripe', method: method?.kind ?? 'card', stripeCustomerId }
+    if (!stripeCustomerId) return { processor: 'stripe', method: 'card', notSaved: 'This payer has no saved payment method here.', code: METHOD_NOT_SAVED }
+    const owned = await ctx.runQuery(this.component.customers.ownedMethod, { app: this.app, owner: a.owner, stripePaymentMethodId: a.paymentMethodId })
+    if (owned.state !== 'owned') {
+      const gone = owned.state === 'removed'
+      return { processor: 'stripe', method: 'card', stripeCustomerId, notSaved: gone ? removed : notTheirs, code: gone ? METHOD_REMOVED : METHOD_NOT_SAVED }
+    }
+    return { processor: 'stripe', method: owned.kind, stripeCustomerId }
   }
 
   /** @internal Makes (or retries) an off-session charge; payments.worker().charge runs this. */

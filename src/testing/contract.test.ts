@@ -111,6 +111,9 @@ describe('fake Stripe answers in Stripe’s shapes', () => {
     }
     expect(drift(await json(await charge(stripe.saveMethod(customer.id, 'auth'))), fixture(stripeObjectFixtures.errorAuthenticationRequired))).toEqual([])
     expect(drift(await json(await charge('pm_nope')), fixture(stripeObjectFixtures.errorResourceMissing))).toEqual([])
+    const anothers = await charge(stripe.strayMethod('ok', 'cus_someone_else'))
+    expect(anothers.status).toBe(400)
+    expect(drift(await json(anothers), fixture(stripeObjectFixtures.errorResourceMissing))).toEqual([])
     const expanded = await json(await stripe.fetch(`${S}/v1/payment_intents/${paid.id}?expand[0]=payment_method&expand[1]=latest_charge.balance_transaction`))
     expect(drift(expanded, fixture(stripeObjectFixtures.paymentIntentExpanded))).toEqual([])
     expect(drift(await json(await stripe.fetch(`${S}/v1/payment_intents/${on.id}/cancel`, post({}))), fixture(stripeObjectFixtures.paymentIntentCanceled))).toEqual([])

@@ -614,11 +614,14 @@ MERCHANT`). `savePaypalMethod` turns the approved token into a payment token and
   found. After five tries, or at once for anything odd, a `charge_unknown` issue asks a person, who
   retries it or gives it up (Stripe is asked first: a charge it shows paid is settled, an open one canceled; PayPal's order is read, or without an order id Transaction Search is searched for a capture tagged with the charge, and giving up is refused until three hours after the last try, since PayPal's search lags that much; otherwise `failed`, and the app decides what next). The sweep leaves charges handed to a person alone. A charge and its on-session retries pay for one thing, as does each period of a schedule: a second payment for it is owed back (`refund_needed`), and only one retry can be open at a time. An on-session retry of a schedule's charge pays that period and moves the schedule on; one asked for once the period is paid is refused. A charge whose queued try died is
   picked up by the sweep after 10 quiet minutes.
-  A method that isn't saved for the payer (a PayPal token that isn't theirs or isn't recorded, or a
-  payer with no Stripe Customer here) isn't thrown: `chargeSaved` records the checkout failed at once,
+  A method that isn't saved for the payer (a PayPal token or Stripe method that isn't theirs or isn't
+  recorded here, or a payer with no Stripe Customer here) isn't thrown: `chargeSaved` records the checkout failed at once,
   `declineCode: 'METHOD_NOT_SAVED'` (`declineKind: 'hard'`, `declined: false`, nothing charged), and
   `failed` runs in that transaction as for a decline, so the payer pays with `retryOnSession` or
-  `retryWithPaypal`. The same key returns that checkout, with no second callback.
+  `retryWithPaypal`. The same key returns that checkout, with no second callback. One the payer removed
+  (even if Stripe couldn't detach it) fails the same way with `METHOD_REMOVED`, also when it was removed
+  after the charge was recorded. A Stripe method saved outside the library (an adopted Customer's) is
+  recorded once by `savedMethods` or `verifyMethodOwner` before it can be charged.
 - **On-session retries with PayPal.** `retryWithPaypal` makes an order for PayPal's buttons (a PayPal
   account or a card), settled like an embedded checkout. One retry is open at a time: asking for the
   other processor closes the open one (a Stripe PaymentIntent canceled first).
