@@ -1436,6 +1436,17 @@ describe('payments on their way (processing)', () => {
   })
 })
 
+describe('the sweep', () => {
+  test('an expired checkout whose session Stripe no longer has (404) is abandoned, not read again for ever', async () => {
+    const { t, status, stripeCheckout, later } = setup()
+    const a = await stripeCheckout()
+    stripe.forget(a.sessionId)
+    later(25 * 60 * 60_000)
+    await t.action(internal.paymentsWorker.sweep, {})
+    expect((await status(a.checkoutId)).status).toBe('abandoned')
+  })
+})
+
 describe('one payment per thing, late money', () => {
   test('a payment arriving on an expired checkout after another checkout paid the thing is owed back', async () => {
     const { post, status, calls, stripeCheckout } = setup()

@@ -411,6 +411,34 @@ describe('refunds, disputes, sweep and the comparison cover saved-method charges
     expect((await status(id)).status).toBe('paid')
   })
 
+  test('the sweep reaches a charge whose try died even with more open checkouts than one sweep reads ahead of it', async () => {
+    const { t, status, saved } = setup()
+    const pm = await saved()
+    const id = await t.mutation(api.bids.charge, { user: 'u1', bidId: 'b9', paymentMethodId: pm })
+    const now = Date.now()
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 201; i++)
+        await ctx.runMutation(app.components.payments.checkouts.create, {
+          app: 'test',
+          ref: { type: 'offering', id: `open-${i}` },
+          purpose: 'order',
+          description: 'A bowl',
+          amountCents: 2500,
+          processor: 'stripe',
+          method: 'card',
+          payer: { email: 'ana@example.org' },
+          returnUrl: 'https://app.example.org/back',
+          cancelUrl: 'https://app.example.org/cancel',
+          expiresAt: now + 24 * 60 * 60_000,
+          callbacks: {},
+          now,
+        })
+    })
+    vi.setSystemTime(now + 15 * 60_000)
+    await t.action(internal.paymentsWorker.sweep, {})
+    expect((await status(id)).status).toBe('paid')
+  })
+
   test('the comparison checks PaymentIntents: one paid at Stripe but not here, and one paid here that Stripe lacks', async () => {
     const { t, saved, charge, issues } = setup()
     const id = await charge(await saved())

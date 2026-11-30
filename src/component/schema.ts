@@ -178,7 +178,8 @@ export default defineSchema({
     .index('by_chargeKey', ['chargeKey'])
     .index('by_scheduleId_period', ['scheduleId', 'schedulePeriod'])
     .index('by_replacedBy', ['replacedBy'])
-    .index('by_app_status_lastCheckedAt', ['app', 'status', 'lastCheckedAt']),
+    .index('by_app_status_lastCheckedAt', ['app', 'status', 'lastCheckedAt'])
+    .index('by_kind_status_parked_lastTriedAt', ['kind', 'status', 'parkedAt', 'lastTriedAt', 'createdAt']),
 
   /**
    * Repeating charges of a saved method (monthly gifts): the library charges each due one with an

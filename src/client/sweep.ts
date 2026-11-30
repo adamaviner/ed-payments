@@ -28,7 +28,8 @@ const PROCESSING_RECHECK_MS = 6 * 60 * 60_000
 export async function sweep(p: Payments, ctx: RunActionCtx & { scheduler: Scheduler }): Promise<{ checked: number; settled: number; abandoned: number; refunds: number; errors: number }> {
   const now = Date.now()
   const out = { checked: 0, settled: 0, abandoned: 0, refunds: 0, errors: 0 }
-  for (const c of await ctx.runQuery(p.component.checkouts.due, { limit: 200 })) {
+  const waiting = [...(await ctx.runQuery(p.component.checkouts.due, { limit: 200 })), ...(await ctx.runQuery(p.component.checkouts.offSessionDue, { before: now, limit: 100 }))]
+  for (const c of waiting) {
     if (c.app !== p.app) continue
     const expired = c.expiresAt <= now
     const look = c.kind === 'offSession' ? true : expired || (c.processor === 'paypal' && c.status === 'pending' && c.createdAt <= now - PAYPAL_LOOK_AFTER_MS)
@@ -47,6 +48,13 @@ export async function sweep(p: Payments, ctx: RunActionCtx & { scheduler: Schedu
       }
     } catch (err) {
       out.checked++
+      // Past its time and gone at the processor (an account change, a deleted test object): nothing can pay it, so it
+      // is closed rather than read again, and failing, at the front of every sweep.
+      if (expired && err instanceof ProcessorError && err.status === 404) {
+        await ctx.runMutation(p.component.checkouts.abandon, { id: c.id, now: Date.now() })
+        out.abandoned++
+        continue
+      }
       out.errors++
       console.error(`payments: sweep of checkout ${c.id} failed: ${errorText(err)}`)
     }

@@ -790,7 +790,11 @@ export const createdSince = query({
   },
 })
 
-/** Waiting checkouts for sweep: every created or pending row not handed to a person, oldest expiry first. Processing ones are processingDue's. */
+/**
+ * Waiting checkouts for sweep: every created or pending row not handed to a person, oldest expiry first. Off-session
+ * charges (which never expire) are offSessionDue's, and processing ones processingDue's, so rows waiting for their
+ * time can't crowd them out.
+ */
 export const due = query({
   args: { limit: v.number() },
   returns: v.array(checkoutView),
@@ -801,6 +805,25 @@ export const due = query({
         ...(await ctx.db
           .query('checkouts')
           .withIndex('by_status_parked_expiresAt', (q) => q.eq('status', status).eq('parkedAt', undefined))
+          .filter((q) => q.neq(q.field('kind'), 'offSession'))
+          .take(limit)),
+      )
+    }
+    return out.map(view)
+  },
+})
+
+/** Off-session charges still waiting, not handed to a person, last tried before `before` (never tried first, oldest first): the sweep tries those gone quiet again. */
+export const offSessionDue = query({
+  args: { before: v.number(), limit: v.number() },
+  returns: v.array(checkoutView),
+  handler: async (ctx, { before, limit }) => {
+    const out: Doc<'checkouts'>[] = []
+    for (const status of ['created', 'pending'] as const) {
+      out.push(
+        ...(await ctx.db
+          .query('checkouts')
+          .withIndex('by_kind_status_parked_lastTriedAt', (q) => q.eq('kind', 'offSession').eq('status', status).eq('parkedAt', undefined).lt('lastTriedAt', before))
           .take(limit)),
       )
     }
