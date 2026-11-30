@@ -49,15 +49,13 @@ export function usePaymentElement({ publishableKey, options: { amount, ...option
 /**
  * Whether `amount` is one Stripe takes (none, for a setup form, or a whole number of cents above zero), the last one
  * that was, and whether the form may mount: once there has been an amount, it stays mounted through a moment without one
- * (a field being retyped). Kept in an effect, so nothing is set while rendering.
+ * (a field being retyped). Remembered while rendering, as React suggests for state that follows a prop
+ * (https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes).
  */
 function useAmountToMount(amount: number | undefined) {
   const amountOk = amount === undefined || (Number.isInteger(amount) && amount > 0)
   const [before, setBefore] = useState({ ok: amountOk, amount })
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- the last amount Stripe takes is memory of earlier renders, the amount being a prop; set here rather than while rendering
-    if (amountOk) setBefore((was) => (was.ok && was.amount === amount ? was : { ok: true, amount }))
-  }, [amount, amountOk])
+  if (amountOk && !(before.ok && before.amount === amount)) setBefore({ ok: true, amount })
   return { amountOk, lastAmount: amountOk ? amount : before.amount, mountable: amountOk || before.ok }
 }
 
