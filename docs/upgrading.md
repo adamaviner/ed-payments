@@ -1,0 +1,131 @@
+# Upgrade notes
+
+What changed in each release, and what an app that uses the library has to do about it. Newest first.
+
+## Unreleased
+
+- **Payer-facing errors** (React): the payment components show a payer only a `ConvexError`'s words (its string, or its
+  data's `message`); any other error shows the component's own sentence and goes to `console.warn`. In production Convex
+  hides a plain `Error`'s message anyway, so a refusal the payer should read (in `start`, `onSaved`, `createSetupToken`)
+  must be a `ConvexError`. `errorMessage` is renamed `adminMessage` (the old name stays for now); `payerMessage` is new.
+- **Refused webhooks** are logged and open a `webhook_refused` issue (a new issue kind; at most one an hour per processor).
+  A PayPal delivery's transmission time may now be up to 3 days old (was 10 minutes), so PayPal's retries get through.
+  The fake PayPal checks the webhook id (`fakePaypal({ webhookId })`, default `WH-FAKE`) and the event against what it signed.
+- **`OnPagePayment`:** `submitLabel` and `hint` may be functions of the tab's quote (`{ totalCents, feeCents, processor }`),
+  the same total the press sends as `shown`; derive the button's amount from it instead of the app's own sum. The tabs are
+  held while a press is under way, and PayPal's button takes no press ("Paying…") while its capture is under way.
+- **Stripe's on-page form** keeps the payer on the form only for `card_error` / `validation_error`; any other confirm error
+  goes to the return page (which asks how it stands) instead of reading as a decline. With no amount it says so rather than
+  loading for ever. `StripeOnPagePayment`, `PaypalOnPagePayment` and `StripeRetryPayment` take `onBusy`, and their
+  `submitLabel` is any `ReactNode`.
+- **`PaypalSaveButton`** calls `onSaved` once at a time, and once it succeeded a press starts nothing more.
+
+## v0.11.0
+
+- **One payment per thing (`ref` and `purpose`):** `start` and `startScheduleCheckout` without `replaces` now refuse a
+  thing already paid or on its way ("This is already paid.") and take its open checkout as `replaces`, closing it when
+  anything differs, whoever started it (see "One payment per thing" in [the API](api.md)). A ref that several payments share has to become one
+  per payment before upgrading: ed-market's checkout starts `{ type: 'offering', id }` with `purpose: 'order'` (a second
+  buyer of an offering with a quantity over one, or of a donation offering, would be refused, and one buyer's start would
+  close another's open checkout) and its test page's per-admin `{ type: 'test' }`. ed-schedule's donations (a ref per
+  gift) need no change.
+- **`startOnPage`** starts a one-off or a schedule's first payment under one ref per attempt; switch with `replaces`.
+  The first payment in a chain of presses to settle is the one paid, the others are closed, and a later one is
+  `refund_needed`. An app that kept its own replaced-press handling (a new ref per change, a dead-start timer, a guard
+  against not-started callbacks from replaced schedules) can drop it. `start` / `startScheduleCheckout` stay for redirect
+  and embedded checkouts.
+- **A schedule closed by `replaces` no longer sends `scheduleChanged` with `not_started`.** A first checkout that expires,
+  fails or that the payer cancels still does.
+- **`quote`** (core, and `payments.quote` with the deployment's rates and keys) replaces app-side processor routing and
+  cover-the-fee totals (ed-schedule's `quoteDonation` / `cardProcessorFor`, ed-market's `checkoutProcessorFor` /
+  `bidCardProcessorFor`). `compareProcessingFees` stays for the bank-saving hint.
+- **`OnPagePayment` quotes with the server's rates, and the server checks the total the payer saw** (breaking for code
+  written against main since #18; nothing released had it). The `fees` prop is gone: export `quoteInputs` from
+  `publicApi()` and pass `quoteInputs={api.payments.quoteInputs}`. The start args (`OnPageStartArgs`) carry `totalCents`;
+  `startOnPage` requires `shown: { processor, totalCents }` (the page's) and refuses a different `processor` or
+  `amountCents` with code `quote_changed`, so drop the app's own processor comparison. `onPageStartArgs` validates the
+  action's arguments. `start` / `startScheduleCheckout` take `shown` too, for the fallback's redirect.
+- **`completeReturn` counts per checkout, once the token is found to be one.** A token no checkout has (or had) is answered
+  null at once, without asking PayPal and without using anyone's limit, so made-up tokens can't use up the return page's
+  budget. The PayPal orders an on-page checkout moved on from are kept in a new component table (`formerOrders`, 30 days),
+  which answers an old order's token; orders replaced before the upgrade are answered null instead.
+- **`cardProcessorFor(amount, { coverFee })`** now gives `quote`'s answer. It used to compare the processors' cuts of the
+  amount alone, so with the fee covered it could pick Stripe where `quote` picks PayPal (93 amounts between $20.13 and
+  $21.72 at 2.9% + 30¢ against 1.99% + 49¢). Pass `coverFee` when the payer covers it; `feeCents` is then each gross-up.
+- **Schedules:** the view has `methodLabel`; `changeScheduleMethod` saves a new method and switches to it in one call.
+- **Callbacks:** `processing` carries `amountCents`; `refunded` carries `paymentRef` and `full`. Add nothing: `payments.args.*`
+  have them, so an app's handlers typecheck as they are.
+- **Disputes** send the issues digest at once (the nightly run still sends the rest).
+- **Fixed:** a PayPal payment made with PayPal's own button was recorded and reported as `card` when the checkout was started
+  for a card; the method now comes from the order (`paypal`). Existing rows aren't changed.
+- **Admin page:** `refundable`'s `CheckoutSummary` has `context`, so a `refundQuestion` can ask from it.
+- **`savedMethods({ forAmountCents })`** leaves out declined methods and sorts the rest by fee, each with `feeCents`.
+- **`OnPagePayment`** (React) is the whole payment step: the app's tabs, the quoted processor's card fields, PayPal's button
+  started at its press, the fallback to the processor's page and `replaces` kept between presses, plus a retry mode for a
+  declined off-session charge. An app that built its own tabs, card-field swap or `replaces` ref can drop them. The
+  on-page components take `onLoad` to report how their script loads.
+- **`chargeSaved`**: pass the stored customer id as `stripeCustomerId` for any method; it is ignored for a PayPal one.
+
+## v0.10.0
+
+- **`StripeOnPagePayment` and `PaypalOnPagePayment`** pay a new payment from the app's own form, started at the
+  press (`ui: 'onPage'`); see "A new payment in the app's own form" in the [README](../README.md#the-react-package-earthdancepaymentsreact). The embedded checkout stays for apps that want it.
+
+- **`usePageTheme(colors)`** reads the app's colour tokens from the page and give
+  `{ dark, stripe, paypal }`: pass `stripe` as a Stripe form's `appearance` and `paypal` as the card fields'
+  `style`. An app with hand-copied palettes (`STRIPE_APPEARANCE`, `PAYPAL_FIELD_STYLE`) can drop them.
+
+## v0.9.2
+
+- **`chargeSaved` no longer throws for a method that isn't saved for the payer** ("That payment method
+  isn’t saved for this payer." / "This payer has no saved payment method here."). It returns a checkout
+  id as usual, for a checkout already `failed` with `declineCode: 'METHOD_NOT_SAVED'` (`declined: false`,
+  nothing charged), and `on.failed` runs for it in that transaction, as for a declined charge; the same
+  key returns it again without a second callback. `retryOnSession` and `retryWithPaypal` take it, so the
+  payer can pay with another card or PayPal. An app that caught the throw (to ask for another method)
+  drops that catch and lets its failed-charge path run; word `METHOD_NOT_SAVED` as "pay with another
+  method", not as a declined card. A bad amount, a misused key or a wrong context still throws.
+
+## v0.9.1
+
+- **`registerCrons` adds the hourly `payments schedules` cron only when `on.scheduleCharged`,
+  `on.scheduleFailed` and `on.scheduleChanged` are wired.** Before, it added it for every app (the worker
+  reference always seems to have `schedules`), so an app without schedules had to export `schedules` from
+  `payments.worker()` or its deploys failed. That export can go now; keeping it does no harm.
+- **A `v.id()` in the context may have capital letters** (as ids made by convex-test do, ending in the table
+  name). v0.9.0 refused them, so a host's tests failed on tables named in mixed case; production ids were fine.
+
+## v0.9.0 (audit fixes)
+
+Nothing to migrate; these change what a host sees:
+
+- **Money on a checkout the buyer cancelled** (`cancelCheckout` / `payments.cancel`) that arrives anyway
+  is now `refund_needed` (`on.refundNeeded`), not `paid`. A checkout that only expired still settles as paid.
+- **`cancelCheckout` can refuse** while a PayPal capture is under way, throwing "This payment is being paid
+  right now…". Show the sentence and check the checkout again.
+- **One payment per schedule period:** a second payment for a period is `refund_needed`. An on-session
+  retry of a schedule's charge pays that period; asking for one once the period is paid throws "This is already paid."
+- **`giveUpCharge` on a PayPal charge with no order id** looks in Transaction Search first and is refused
+  until three hours after the charge's last try when nothing shows yet.
+- **A charge key reused** for another amount, payment method or `ref` now throws instead of returning
+  the first charge.
+- **Refunds are refused while a dispute is open**, and a lost Stripe dispute is taken off what is left
+  to refund. `on.refunded` may come with `reversed: true` (add nothing to your validator: `payments.args.refunded` has it).
+- **Rate limits:** `savedMethods`, `verifyMethodOwner` and `removeSavedMethod` are now limited (per
+  owner; the first two at four times the usual number). Every public entry takes an optional
+  `limitKey`, which now counts instead of the signed-in user too (`start`'s did only for signed-out payers).
+- **A `v.id()` in the context** must look like a Convex id (it was any string).
+- **PayPal webhooks** sent more than ten minutes before they arrive are refused (400) without asking PayPal.
+- **`compareProcessingFees` steers to ACH on the total paid by card** (the fee included when the buyer covers it), not on the amount before fees. An app that greys out the card option on its own rule should use `steerToAch` so the two agree.
+- **Register the webhooks again** (`npx ed-payments webhooks --paypal …`): `VAULT.PAYMENT-TOKEN.CREATED` is
+  new. A schedule whose first PayPal payment saves the method after the capture (vault `APPROVED`) waits up to
+  three days for the token instead of lapsing at its next charge: the schedules worker reads the order again
+  (needs `worker().schedules` exported, as schedules already do), and the event, when it comes, is a faster path.
+- **`METHOD_NOT_SAVED`** is a new `scheduleFailed` `declineCode` (`checkoutId: null`, `final: true`):
+  that wait ran out. Nothing was charged or refused; word it as a payment method that couldn't be saved,
+  not a failed payment, and ask for another method.
+- `PaymentsAdminPage` has no `skipApproval` prop: it reads the server's `adminApi({ skipApproval })`
+  through the `access` query, so the page and the server can't disagree. Remove the prop (TypeScript
+  refuses it now).
+- `paypalCardPaySdkUrl` and `paypalVaultSdkUrl` are no longer exported from `@earthdance/payments/react`: the
+  components load PayPal's SDK themselves, and an app never should (AGENTS.md rule 1).

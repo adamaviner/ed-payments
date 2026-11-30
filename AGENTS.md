@@ -2,7 +2,7 @@
 
 For people and coding agents working in an app's `convex/` folder. Copy this section into the app's
 own `AGENTS.md` / `CLAUDE.md`, or point to it there: `node_modules/@earthdance/payments/AGENTS.md`.
-The README has the API and the "Adopt in 5 steps" set-up.
+The README has the "Adopt in 5 steps" set-up, `docs/api.md` the API and `docs/upgrading.md` what changed in each release.
 
 1. **Never call Stripe or PayPal yourself.** No `api.stripe.com`, `paypal.com`, `stripe` npm package or
    processor SDK in the app's server code. Every payment, saved method, retry, refund, webhook and

@@ -1,0 +1,137 @@
+# API
+
+The functions of each entry point. Set-up is in the [README](../README.md) ("Adopt in 5 steps"), the React components' guide in its "The React package".
+
+## `@earthdance/payments`
+
+`definePayments(components.payments, options).withCallbacks(wiring)` → `payments`. Options: `app`,
+`context` (a validator), `stripe`, `paypal` (`fromEnv.stripe()` / `.paypal()`), `siteUrl` (default
+`SITE_URL`), `fees`, `limits`, `brandName`, `fetch` (tests). Wiring: `on` (all seven callbacks),
+`authorize.admin`, `worker`.
+
+| Method                                                                                                | From                     | Does                                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start(ctx, args)`                                                                                    | action                   | `{ checkoutId, redirectUrl }`; `ui: 'embedded'`: `{ checkoutId, embedded }`; `ui: 'onPage'`: `{ checkoutId, onPage, reused }` (below). Rate-limited.                                                                                                                                                                  |
+| `startOnPage(ctx, args)`                                                                              | action                   | `{ checkoutId, onPage, reused, scheduleId? }`: the on-page start for a whole attempt, a one-off or (`schedule`) a schedule's first payment (below). Rate-limited.                                                                                                                                                     |
+| `quote({ amountCents, method, coverFee })`                                                            | any                      | `{ processor, method, amountCents, feeCents, totalCents }` at the app's rates, a card to the cheaper processor this deployment has keys for (core's `quote`).                                                                                                                                                         |
+| `quoteInputs()`                                                                                       | any                      | `{ fees, cardProcessors }`: what `quote` prices with; `publicApi().quoteInputs` serves it to the page.                                                                                                                                                                                                                |
+| `cancel(ctx, checkoutId, { limitKey? })`                                                              | action                   | Closes an unpaid hosted or on-page checkout the buyer won't use (Edit); gives their start back. `{ status }`, or null.                                                                                                                                                                                                |
+| `setupPaymentMethod(ctx, { owner, payer, methods? })`                                                 | action                   | `{ clientSecret, stripeCustomerId }`; call it on submit, from `StripeSaveMethod`'s `createSetupIntent` (`methods: ['ach']`: bank accounts only). Rate-limited.                                                                                                                                                        |
+| `setupPaypalMethod(ctx, { owner, payer, kind, description? })`                                        | action                   | `{ setupTokenId, clientId }` for `PaypalCardFields` (`kind: 'card'`) or `PaypalSaveButton` (`'paypal'`). Rate-limited.                                                                                                                                                                                                |
+| `savePaypalMethod(ctx, { owner, setupTokenId })`                                                      | action                   | The saved method; refuses another owner's token or a card that failed its check. Rate-limited.                                                                                                                                                                                                                        |
+| `savedMethods(ctx, { owner, forAmountCents? })`                                                       | action                   | `[{ paymentMethodId, processor, kind, label, declined, createdAt }]` at both processors, newest first; with `forAmountCents`, declined ones left out, cheapest first, each with `feeCents`.                                                                                                                           |
+| `verifyMethodOwner(ctx, { owner, paymentMethodId })`                                                  | action                   | The method with its `customerId`, or throws if it isn't the owner's.                                                                                                                                                                                                                                                  |
+| `removeSavedMethod(ctx, { owner, paymentMethodId })`                                                  | action                   | Deleted from PayPal's vault or detached at Stripe; never offered or charged again.                                                                                                                                                                                                                                    |
+| `cardProcessorFor(amountCents, { coverFee? })`                                                        | any                      | `{ processor, feeCents: { stripe, paypal } }`: quote's processor for a card of this amount, and each one's fee.                                                                                                                                                                                                       |
+| `startSchedule(ctx, args)` / `startScheduleCheckout(ctx, args)`                                       | mutation/action / action | A monthly schedule on a saved method / with a first payment that saves it (see Schedules).                                                                                                                                                                                                                            |
+| `updateSchedule`, `pauseSchedule`, `resumeSchedule`, `cancelSchedule`                                 | mutation                 | Change, pause, resume, end; `by` is recorded and passed to `scheduleChanged`.                                                                                                                                                                                                                                         |
+| `changeScheduleMethod(ctx, { scheduleId, paymentMethodId \| paypalSetupTokenId, amountCents?, by? })` | action                   | Saves a new method for the schedule's owner (a Stripe method checked as theirs, or a PayPal setup token saved to their vault) and switches the schedule to it, with a new amount when given. Rate-limited per signed-in user, else per schedule (or `limitKey`).                                                      |
+| `schedulesFor(ctx, owner)`, `schedulesForRef(ctx, ref)`, `getSchedule(ctx, id)`                       | query                    | Schedules, ended ones included, each with `methodLabel` (as `savedMethods` labels it).                                                                                                                                                                                                                                |
+| `retryWithPaypal(ctx, { checkoutId, returnPath })`                                                    | action                   | `{ checkoutId, embedded }` for `PaypalButtons` after a decline. Rate-limited.                                                                                                                                                                                                                                         |
+| `chargeSaved(ctx, args)`                                                                              | mutation/action          | Queues an off-session charge; the checkout id. Same `idempotencyKey`, same checkout. A method not saved for the payer: failed at once (`METHOD_NOT_SAVED`). The Stripe Customer is the owner's (`stripeCustomerId` only adopts one); a `paypal:` method is known by itself, and `stripeCustomerId` is ignored for it. |
+| `retryOnSession(ctx, { checkoutId })`                                                                 | action                   | `{ checkoutId, clientSecret }` for the buyer to pay after a decline; call it on submit, from `StripeRetryPayment`'s `createPayment`. Rate-limited.                                                                                                                                                                    |
+| `completeReturn(ctx, { processor, token })`                                                           | action                   | Settles if the processor says so; `{ checkoutId, ref, purpose, status }` or null.                                                                                                                                                                                                                                     |
+| `status` / `get`, `forRef`, `byPaymentRef`, `list`, `refundable`                                      | query                    | Checkouts (`refundable` is paged and indexed).                                                                                                                                                                                                                                                                        |
+| `requestRefund`, `approveRefund`, `markRefundedManually`, `dismissRefund`, `sendRefund`               | mutation/action          | The ledger; `by` is recorded.                                                                                                                                                                                                                                                                                         |
+| `openRefunds`, `refundsFor`, `refund`, `issues`, `openIssueCount`, `resolveIssue`                     | query/mutation           | Refunds and issues.                                                                                                                                                                                                                                                                                                   |
+| `paypalHistory(ctx, { email, start, end })`                                                           | action                   | The PayPal account's whole history (not only this library's) with that address as the other party, newest first; `truncated` when a month had more than it reads.                                                                                                                                                     |
+| `registerRoutes(http, { onUnhandledStripeEvent })`, `registerCrons(crons)`                            | –                        | Routes (when keys exist; start-up checks) and crons.                                                                                                                                                                                                                                                                  |
+| `worker()`, `adminApi({ skipApproval })`, `publicApi()`                                               | –                        | Functions for the app to export (see step 4).                                                                                                                                                                                                                                                                         |
+| `sweep`, `reconcile`, `cleanup`, `issuesDigest`                                                       | action/mutation          | The upkeep the crons run.                                                                                                                                                                                                                                                                                             |
+| `args.paid` … `args.issues`, `paidReturns`                                                            | –                        | Callback validators with the app's context (also `callbackArgs(validator)`, and untyped `paidArgs`…).                                                                                                                                                                                                                 |
+
+**`ui: 'onPage'` and `replaces`.** `start` and `startScheduleCheckout` with `ui: 'onPage'` make the payment when the
+payer presses pay on the app's own form, and return `onPage` for the browser: Stripe `{ processor, clientSecret, returnUrl }`
+(a PaymentIntent for the one method chosen, `card` or `ach`, confirmed by the Payment Element in deferred-intent mode; on a
+schedule's first payment it is the payer's Customer's with `setup_future_usage: 'off_session'`, and the method is saved to
+the schedule before the payment settles), or PayPal `{ processor, orderId, clientId, returnUrl, only? }` (the same order as
+`ui: 'embedded'`). The checkout's `kind` is `onPage` in the callbacks; its PaymentIntent's webhooks, `completeReturn`
+(Stripe's `payment_intent`), the sweep and `cancel` settle or close it. Pass the `checkoutId` the payer's last press got
+as `replaces` (each press with it counts against a separate `replace` limit, twice the start limit and keyed by the
+checkout it names unless the app gives a `limitKey` or the payer is signed in, before Stripe or PayPal is asked): while that checkout is still open with ten minutes or more left, for the same `ref` and `purpose`, amount,
+processor, method, payer, description, context and return page, and the same schedule (a starting schedule of the same owner,
+anchor day and context) or none, the same client secret or order comes back with `reused: true` and no start is counted.
+Otherwise one for the same `ref` and `purpose` is cancelled (its start given back; a starting schedule ends without a
+`scheduleChanged` callback, as the app follows the press itself), one for another thing is left alone, and a new one started. One for the same `ref` and `purpose` that is paid or on its way is refused ("This is
+already paid." / "A payment for this is already on its way."). The new checkout is recorded on the old one (`replacedBy`) in the
+transaction that makes it, so two presses naming the same checkout make one: the later press follows `replacedBy` and
+reuses that checkout (or, if it differs, replaces it in turn). After a PayPal decline at the capture (`INSTRUMENT_DECLINED`) the same order comes back. When
+PayPal won't take it again the library makes a new order under the same checkout, counting no new start, and never captures the
+old one; `completeReturn` then answers `declined: true` with `reordered: true` (for the old order's token too: the orders a
+checkout moved on from are kept 30 days, so PayPal is never asked about a token), and the next `start` with `replaces` returns the
+new order. That covers a card declined in Card Fields (PayPal answers the capture 201 with the order `COMPLETED` and its capture
+`DECLINED`, then takes no other card on that order), `ORDER_ALREADY_CAPTURED` with nothing paid, `MAX_NUMBER_OF_PAYMENT_ATTEMPTS_EXCEEDED`,
+`ORDER_EXPIRED`, `ORDER_COMPLETED_OR_VOIDED` with the order unpaid, and an order that is gone.
+
+**One payment per thing.** A thing is this app's `ref` with its `purpose`, and it is paid once. `start` and
+`startScheduleCheckout` (every `ui`, `startOnPage` included) without `replaces` look at the thing's checkouts first, in the
+transaction that would make the new one, so two tabs, a reload or two presses at once can't pay for it twice: one paid (and
+not refunded in full) or a bank payment on its way refuses the start ("This is already paid." / "A payment for this is
+already on its way."), with nothing made and no start counted; one still open is taken as `replaces` (reused when nothing
+that matters changed, else closed and the new one linked to it, as above), so if both are paid anyway the chain decides
+which one counts. One the buyer cancelled, that expired or failed, or that was turned away (`refund_needed`) doesn't stop a
+new start, nor does a schedule's paid first payment once that schedule is cancelled (the member can rejoin under the
+same ref; a schedule for the thing, whichever way it started, refuses a start until it is cancelled; a lapsed schedule
+still counts, as it can start again, and so does a first bank payment still on its way). A rejoin is a new schedule from
+the day it starts: a month the cancelled schedule already paid is paid again. Off-session charges (`chargeSaved`, a
+schedule's months) and on-session retries keep their own keys and don't
+count. So give each order, registration or gift its own ref, never one that many payments share (an offering sold more than
+once, a person's test payments). Paying in parts names the part in `purpose` (`rentalDeposit` and `rentalFinal` on one
+ref) or uses a ref per part. `onPaid` refusing what the app's own records say is already paid stays the backstop.
+
+**`startOnPage` and the chain of presses.** `startOnPage(ctx, { ...start's args without ui, shown, schedule? })` is the on-page start
+for a whole attempt to pay for one thing. The app keeps one `ref` (and `purpose`) for the attempt, e.g. its pending
+donation; with `schedule: { owner, anchorDay?, stripeCustomerId? }` the press is a schedule's first payment (as
+`startScheduleCheckout`, with the press's ref, description, payer, amount and context), and `scheduleId` comes back.
+Switching between one-off and monthly, the amount or the method is another press with `replaces`: the rules above apply
+across the switch. The checkouts linked by `replacedBy` are one attempt: the first payment among them to settle (paid, or
+a bank payment on its way) is the one paid, even on a checkout a later press replaced, and the others still open are
+closed (here and at Stripe; a starting schedule of theirs ends without a callback). A payment on any of them later settles
+as `refund_needed` ("This was already paid by another payment."), as does one on a checkout the buyer cancelled themselves
+(`cancel`, Edit) even if a later press named it, so the app hears one `paid` per attempt and learns the
+amount, method and (from `scheduleCharged` / `scheduleChanged`) the frequency from the callbacks. Price with `quote` on the
+server at the press; the page quotes with the same inputs (`quoteInputs`), and `shown` (the page's `processor` and
+`totalCents`, required) makes the start refuse, with code `quote_changed`, before anything is counted or asked of a
+processor, unless `processor` and `amountCents` are what the payer was shown. `start` and `startScheduleCheckout` take
+`shown` too (the fallback's redirect). The starts of the checkouts
+the chain closes stay counted against the payer's start limit for its window (a press closed by a later press gives its start back).
+
+`adminApi` functions take an optional `auth` argument, passed to `authorize.admin` as it came (for apps
+with their own session tokens); apps on Convex auth leave it out, as the caller's identity carries
+through. Each refuses with "Only an admin may do this." when the check says no.
+
+`paypalHistory` (an admin function too, not used by `PaymentsAdminPage`, so export it only if you have
+a page for it; `PaypalHistoryRef` / `PaypalHistoryLine` from the React package type it) searches with
+PayPal's Transaction Search, which needs "Transaction search" on the REST app, keeps three years, is up
+to three hours late, and can't filter by email: it reads every 31-day window of the range (four at a
+time) and keeps the lines whose payer email matches. PayPal names the other party there whichever way
+the money went, so payments in, refunds and payments sent all match; guest card payments (T0005) carry
+no email and never do. Each line has PayPal's event code in words (`paypalEventType`), the signed
+amount and fee, name, items, subject/note, and a `url` to the transaction on PayPal's site.
+
+## `@earthdance/payments/core`
+
+Fees and money (`quote` (a payment's processor, fee and total from the app's rates; `cardProcessors` limits a card's choice), `feeRates`, `feeSchedule`, `estimateProcessingFee`, `grossUpForProcessingFee`,
+`processingFeeFor`, `compareProcessingFees`, `isLargeTransaction`, `LARGE_TRANSACTION_THRESHOLD_CENTS`,
+`centsToDecimal`, `decimalToCents`, `dollars`), the saved-method types (`SAVED_METHOD_TYPES`,
+`SAVED_METHOD_OPTIONS`, `stripeMethodType`), tags, `ProcessorError` (with `declined`, `retryable`),
+the wire code (`stripe.*`, `paypal.*`, signatures, parsers) and `STRIPE_EVENTS` / `PAYPAL_EVENTS`.
+
+## `@earthdance/payments/react`
+
+`OnPagePayment`, `StripeOnPagePayment`, `PaypalOnPagePayment`, `PaypalButtons`, `StripeEmbeddedCheckout`, `PaypalCardPayment`, `PaypalCardFields`,
+`PaypalSaveButton`, `StripeSaveMethod`, `StripeRetryPayment`, `useStripeSetupReturn`, `useCheckoutReturn`, `checkoutReturnToken`,
+`usePageTheme`, `PaymentsAdminPage` and helpers; see
+"The React package" in the [README](../README.md#the-react-package-earthdancepaymentsreact).
+
+## `@earthdance/payments/test`
+
+`registerPayments(t)` (the component plus fake Stripe and PayPal behind `fetch`), `register(t)`,
+`fakeStripe()` (sessions, customers, saved methods with `saveMethod(customer, 'ok' | 'decline' | 'auth' | 'bank')`,
+PaymentIntents with `confirm`, `settleBank`, `intentEvent`, refunds, disputes, webhook endpoints),
+`fakePaypal()`, the fixtures and event builders. `src/testing/contract.test.ts` checks every route a
+fake answers, and every webhook body it makes, against a saved real object (`drift`: no invented
+fields, no other types, no null where the processor has a value, every list element). The fakes
+refuse what the processors refuse: Stripe's 400 `idempotency_error` for a key reused with other
+parameters, and PayPal replays a request id's first answer with its first status. The sandbox suites
+compare live answers' fields with the fixtures (`keyDiff`), so a stale fixture shows.

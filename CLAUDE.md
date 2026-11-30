@@ -2,7 +2,8 @@
 
 Convex component + client that owns Earthdance's payment paths: Stripe and PayPal checkouts, saved
 methods charged off-session, on-session retries, webhooks, refunds, disputes, the nightly comparison.
-`README.md` has the design, the API, host set-up and releasing; `AGENTS.md` is the rules shipped to
+`README.md` has the design, host set-up and releasing, `docs/api.md` the API, `docs/upgrading.md` the upgrade notes
+(changes apps act on go under its "Unreleased"); `AGENTS.md` is the rules shipped to
 apps that use it. The plans it was built from are ed-schedule's `payments_library_plan.md` (v0.1) and
 the v0.2 plan ("own all payment paths, bids included").
 
