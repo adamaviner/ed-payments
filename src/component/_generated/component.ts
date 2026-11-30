@@ -1212,7 +1212,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | "status_differs"
               | "dispute"
               | "callback_failed"
-              | "charge_unknown";
+              | "charge_unknown"
+              | "schedule_error";
             openedAt: number;
             paymentRef: string | null;
             processor: "stripe" | "paypal";
@@ -1288,7 +1289,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "status_differs"
             | "dispute"
             | "callback_failed"
-            | "charge_unknown";
+            | "charge_unknown"
+            | "schedule_error";
           openedAt: number;
           paymentRef: string | null;
           processor: "stripe" | "paypal";
@@ -1643,6 +1645,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | "cancelled";
           updatedAt: number;
         },
+        Name
+      >;
+      chargeNotMade: FunctionReference<
+        "mutation",
+        "internal",
+        { app: string; error: string; id: string; now: number },
+        null,
         Name
       >;
       claim: FunctionReference<

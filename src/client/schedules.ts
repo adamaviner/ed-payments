@@ -251,21 +251,28 @@ export async function chargeDue(p: Payments, ctx: SchedulerCtx, scheduleId: stri
     return null
   }
   if (plan.action !== 'charge') return null
-  return await p.chargeOffSession(
-    ctx,
-    {
-      ref: plan.ref,
-      purpose: plan.purpose,
-      description: plan.description,
-      amountCents: plan.amountCents,
-      payer: plan.payer,
-      owner: plan.owner,
-      paymentMethodId: plan.paymentMethodId,
-      idempotencyKey: plan.key,
-      context: plan.context,
-    },
-    { scheduleId, schedulePeriod: plan.period },
-  )
+  try {
+    return await p.chargeOffSession(
+      ctx,
+      {
+        ref: plan.ref,
+        purpose: plan.purpose,
+        description: plan.description,
+        amountCents: plan.amountCents,
+        payer: plan.payer,
+        owner: plan.owner,
+        paymentMethodId: plan.paymentMethodId,
+        idempotencyKey: plan.key,
+        context: plan.context,
+      },
+      { scheduleId, schedulePeriod: plan.period },
+    )
+  } catch (err) {
+    // Thrown before a checkout existed: nothing will settle the period, so the schedule is pushed back and a person told.
+    const made = await ctx.runQuery(p.component.checkouts.byChargeKey, { chargeKey: `${p.app}:${plan.key}` })
+    if (!made) await ctx.runMutation(p.component.schedules.chargeNotMade, { id: scheduleId, app: p.app, error: errorText(err), now: Date.now() })
+    throw err
+  }
 }
 
 /**

@@ -81,6 +81,7 @@ export const issueKind = v.union(
   v.literal('dispute'),
   v.literal('callback_failed'),
   v.literal('charge_unknown'),
+  v.literal('schedule_error'),
 )
 
 export default defineSchema({
@@ -212,6 +213,12 @@ export default defineSchema({
     firstFailedAt: v.optional(v.number()),
     lastCheckoutId: v.optional(v.id('checkouts')),
     lastError: v.optional(v.string()),
+    /**
+     * When the worker first couldn't make the period's charge (it threw before any checkout existed: a stored context
+     * that no longer fits, a method no longer saved): a schedule_error issue is open, and it is tried again an hour later,
+     * then daily. Cleared once a checkout is made for it.
+     */
+    chargeErrorAt: v.optional(v.number()),
     /** cancelled or lapsed: why, and who (cancelled through the API) or what (the processor). */
     endReason: v.optional(v.string()),
     endedBy: v.optional(v.string()),

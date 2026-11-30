@@ -7,11 +7,11 @@ import { ConvexError, v } from 'convex/values'
 import type { Doc } from './_generated/dataModel.js'
 import { mutation, query, type QueryCtx } from './_generated/server.js'
 import { method, networkRef, payer, processor, ref, scheduleCallbacks } from './schema.js'
-import { findSavedMethod } from './lib.js'
+import { findSavedMethod, openIssue } from './lib.js'
 import { METHOD_NOT_SAVED, METHOD_REMOVED } from '../core/declines.js'
 import { chargeTimeOf, isAnchorDay, periodOf } from '../core/schedule.js'
 import { scheduleView, LIVE, viewSchedule } from './scheduleView.js'
-import { HOUR, MAX_AHEAD_MS, VAULT_WAIT_MS, VAULT_CHECK_MS, load, type ScheduleChange, changed, unpaidFrom, restartAt, scheduleForThing } from './scheduleHelpers.js'
+import { DAY, HOUR, scheduleIssueKey, MAX_AHEAD_MS, VAULT_WAIT_MS, VAULT_CHECK_MS, load, type ScheduleChange, changed, unpaidFrom, restartAt, scheduleForThing } from './scheduleHelpers.js'
 import { sameValue } from '../core/values.js'
 import { failPeriod } from './schedulePeriods.js'
 import { paypalSaved, takesFirstMethod, keepPaypalMethod, attach } from './scheduleMethod.js'
@@ -274,6 +274,24 @@ export const claim = mutation({
       payer: s.payer,
       context: s.context ?? null,
     }
+  },
+})
+
+/**
+ * The worker couldn't make a claimed charge (it threw before any checkout existed), so the schedule leaves the due range
+ * rather than staying first in it: tried again in an hour, then once a day, with a schedule_error issue open for a person
+ * (the app's context validator changed, say). A checkout made for it later clears both (noteScheduleCheckout).
+ */
+export const chargeNotMade = mutation({
+  args: { id: v.string(), app: v.string(), error: v.string(), now: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { id, app, error, now }) => {
+    const s = await owned(ctx, id, app)
+    if (!LIVE.has(s.status)) return null
+    await ctx.db.patch(s._id, { nextChargeAt: now + (s.chargeErrorAt === undefined ? HOUR : DAY), chargeErrorAt: s.chargeErrorAt ?? now, updatedAt: now })
+    const detail = `Schedule ${s._id}'s charge for ${s.period} couldn't be made (tried again ${s.chargeErrorAt === undefined ? 'in an hour' : 'tomorrow'}): ${error}`
+    await openIssue(ctx, { kind: 'schedule_error', key: scheduleIssueKey(s._id), processor: s.processor, detail, now })
+    return null
   },
 })
 

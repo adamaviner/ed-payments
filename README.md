@@ -505,6 +505,10 @@ await payments.schedulesFor(ctx, owner) // also schedulesForRef(ref), getSchedul
     day.
   - A bank debit moves the schedule on while it is processing. If it bounces later, the schedule
     goes back to that period, unless the next one was already tried.
+  - A charge that can't even be made (the worker throws before a checkout exists: the stored
+    `context` no longer fits the app's validator, say) opens a `schedule_error` issue and is tried
+    again an hour later, then daily, so it never holds up the schedules behind it. The issue resolves
+    once a charge is made.
 - **Refusals.** The schedule goes `past_due` and the period is retried 3, 5 and 7 days after the
   first refusal; after the last, the schedule is `lapsed` (`scheduleFailed` with `final: true`).
   - Hard declines lapse it at once: lost, stolen or expired cards, closed bank accounts, revoked

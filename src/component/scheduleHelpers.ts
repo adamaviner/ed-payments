@@ -24,6 +24,9 @@ export const VAULT_WAIT_MS = 3 * DAY
  */
 export const VAULT_CHECK_MS = HOUR
 
+/** The key of a schedule's schedule_error issue. */
+export const scheduleIssueKey = (id: string) => `schedule:${id}`
+
 export async function load(ctx: QueryCtx, id: string): Promise<Doc<'schedules'>> {
   const nid = ctx.db.normalizeId('schedules', id)
   const s = nid ? await ctx.db.get(nid) : null

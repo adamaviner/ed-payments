@@ -4,7 +4,8 @@ import type { Doc, Id } from './_generated/dataModel.js'
 import { type MutationCtx } from './_generated/server.js'
 import { type DeclineKind } from '../core/declines.js'
 import { chargeTimeOf, retryTime, shiftPeriod } from '../core/schedule.js'
-import { DAY, HOUR, tellHost, changed } from './scheduleHelpers.js'
+import { DAY, HOUR, tellHost, changed, scheduleIssueKey } from './scheduleHelpers.js'
+import { resolveIssue } from './lib.js'
 
 /** A checkout was made for a schedule (checkouts.create): it is the period's latest try. */
 export async function noteScheduleCheckout(ctx: MutationCtx, scheduleId: Id<'schedules'>, checkoutId: Id<'checkouts'>, period: string, offSession: boolean, now: number) {
@@ -16,7 +17,8 @@ export async function noteScheduleCheckout(ctx: MutationCtx, scheduleId: Id<'sch
   }
   if (s.period !== period) return
   // Looked at again in a day if no outcome ever comes back; an outcome sets the real next time.
-  await ctx.db.patch(s._id, { lastCheckoutId: checkoutId, periodAttempts: s.periodAttempts + 1, nextChargeAt: now + DAY, updatedAt: now })
+  await ctx.db.patch(s._id, { lastCheckoutId: checkoutId, periodAttempts: s.periodAttempts + 1, nextChargeAt: now + DAY, chargeErrorAt: undefined, updatedAt: now })
+  if (s.chargeErrorAt !== undefined) await resolveIssue(ctx, scheduleIssueKey(s._id), 'schedule_error', now)
 }
 
 /**

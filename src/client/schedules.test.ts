@@ -2,11 +2,12 @@
 // saves it (Stripe card and bank, PayPal card and account), the hourly run charging each period once,
 // refusals retried then lapsing, hard declines lapsing at once, changes (amount, method, day, pause, resume, cancel), and a method removed at the processor.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { defined } from '../testing/app.js'
+import { app, defined } from '../testing/app.js'
 import { fakePaypal, type FakePaypal } from '../testing/fakePaypal.js'
 import { fakeStripe, type FakeMethodBehaviour, type FakeStripe } from '../testing/fakeStripe.js'
 
 const { api, internal, createTest } = defined
+const pay = app.components.payments
 let stripe: FakeStripe
 let pp: FakePaypal
 const DAY = 24 * 60 * 60 * 1000
@@ -1019,5 +1020,44 @@ describe('a pause and a charge already on its way', () => {
     stripe.setBehaviour(bank, 'ok')
     await runAt('2030-01-08T15:05:00Z')
     expect(stripe.calls.filter((c) => c.method === 'POST' && c.path === '/v1/payment_intents')).toHaveLength(1)
+  })
+})
+
+describe('a schedule the worker can’t charge', () => {
+  test('its stored context no longer fits the validator: an issue opens, it waits an hour then a day, and the schedules behind it are still charged', async () => {
+    const { t, saved, start, runAt, charges, schedule } = setup()
+    const pm = await saved()
+    const stuck = await t.run(
+      async (ctx) =>
+        await ctx.runMutation(pay.schedules.create, {
+          app: 'test',
+          owner: { type: 'donor', id: 'd1' },
+          ref: { type: 'monthly', id: 'old' },
+          purpose: 'donation',
+          description: 'Monthly gift',
+          payer: { email: 'd1@example.org' },
+          processor: 'stripe',
+          method: 'card',
+          paymentMethodId: pm,
+          amountCents: 2500,
+          anchorDay: 1,
+          hourUTC: 15,
+          retryDays: [3, 5, 7],
+          firstChargeAt: at('2030-02-01T15:00:00Z'),
+          callbacks: {},
+          context: { retiredField: true },
+          now: Date.now(),
+        }),
+    )
+    await start(pm)
+    const issues = async () => (await t.run(async (ctx) => await ctx.runQuery(pay.issues.list, { open: true, paginationOpts: { numItems: 10, cursor: null } }))).page
+    await runAt('2030-02-01T15:05:00Z')
+    expect(charges()).toHaveLength(2)
+    expect(await schedule(stuck.id)).toMatchObject({ status: 'active', period: '2030-02', nextChargeAt: at('2030-02-01T16:05:00Z') })
+    expect(await issues()).toMatchObject([{ kind: 'schedule_error', key: `schedule:${stuck.id}`, detail: expect.stringContaining('2030-02') }])
+    await runAt('2030-02-01T16:05:00Z')
+    expect(await schedule(stuck.id)).toMatchObject({ nextChargeAt: at('2030-02-02T16:05:00Z') })
+    expect(await issues()).toHaveLength(1)
+    expect(charges()).toHaveLength(2)
   })
 })
