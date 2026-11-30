@@ -208,6 +208,7 @@ describe('charging a PayPal method with nobody present', () => {
     expect(await status(id)).toMatchObject({ status: 'pending', chargeAttempts: 5 })
     expect(await t.query(api.shop.issues, {})).toMatchObject([{ kind: 'charge_unknown', processor: 'paypal' }])
     pp.refuse()
+    pp.enableSearch()
     vi.setSystemTime((await status(id)).lastTriedAt! + 3 * 60 * 60_000)
     expect(await t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId: id })).toEqual({ status: 'failed' })
     expect(pp.vaultCharges).toHaveLength(0)

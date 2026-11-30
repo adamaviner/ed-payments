@@ -64,7 +64,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
   const refunds = new Map<string, PaypalRefund & { captureId: string }>()
   const replies = new Map<string, { status: number; reply: unknown }>()
   const webhooks = new Map<string, { id: string; url: string; event_types: { name: string }[] }>()
-  const calls: { method: string; path: string; body: unknown }[] = []
+  const calls: { method: string; path: string; query: URLSearchParams; body: unknown }[] = []
   let n = 0
   let tokens = 0
   let captureOutcome: PaypalCapture['status'] = 'COMPLETED'
@@ -74,6 +74,8 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
   let nextSavedLater = false
   let refuse: ((call: { method: string; path: string }) => Response | undefined) | undefined
   let searchEnabled = search
+  /** The most rows Transaction Search puts on a page, whatever page_size asks (PayPal's own cap is 500). */
+  let searchPageCap = 500
   const activity: { at: number; detail: unknown }[] = []
   const setupTokens = new Map<string, SetupToken>()
   const vaultCharges: { vaultId: string; body: unknown }[] = []
@@ -155,7 +157,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
     const method = init?.method ?? 'GET'
     const raw = typeof init?.body === 'string' ? init.body : ''
     const body: unknown = raw && (raw.startsWith('{') || raw.startsWith('[')) ? JSON.parse(raw) : raw
-    calls.push({ method, path: url.pathname, body })
+    calls.push({ method, path: url.pathname, query: url.searchParams, body })
     const refused = refuse?.({ method, path: url.pathname })
     if (refused) return refused
     const requestId = new Headers(init?.headers).get('paypal-request-id')
@@ -343,7 +345,7 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
       const from = Date.parse(url.searchParams.get('start_date') ?? '')
       const to = Date.parse(url.searchParams.get('end_date') ?? '')
       if (!(to > from) || to - from > 31 * DAY) return issue(400, 'INVALID_REQUEST', 'INVALID_DATE_RANGE', 'Date range is greater than 31 days')
-      const size = Number(url.searchParams.get('page_size') ?? 100)
+      const size = Math.min(Number(url.searchParams.get('page_size') ?? 100), searchPageCap)
       const page = Number(url.searchParams.get('page') ?? 1)
       const inRange = searchRows().filter((r) => r.at >= from && r.at <= to)
       const details = inRange.slice((page - 1) * size, page * size).map((r) => r.detail)
@@ -606,6 +608,10 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
       x.status = 'APPROVED'
       if (!x.card) x.paidWith = o.with ?? 'paypal'
       return webhook(paypalEvent('CHECKOUT.ORDER.APPROVED', { ...orderJson(x) }, o.eventId))
+    },
+    /** Transaction Search answers at most this many rows a page, so a test can need more pages than a caller reads. */
+    searchPageSize(n: number) {
+      searchPageCap = n
     },
     /** A pending capture completes or is declined at PayPal, with no webhook (send captureEvent for one). */
     captureBecomes(id: string, status: 'COMPLETED' | 'DECLINED') {

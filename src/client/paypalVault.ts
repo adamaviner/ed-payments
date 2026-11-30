@@ -259,15 +259,21 @@ const SEARCH_PAGES = 20
 
 const timeInNewYork = (ms: number) => new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(ms)
 
+const LOOK_IN_PAYPAL = 'Look for it in PayPal before giving it up.'
+
 /**
- * The capture PayPal made for this charge, found by its tag in Transaction Search (for a charge whose
- * order id never came back). Null when there is none yet, or PayPal refuses the search (403).
+ * The capture PayPal made for this charge, found by its tag in Transaction Search (for a charge whose order id never
+ * came back), searching only from just before the charge was made to an hour after its last try. Null only when the
+ * whole window was searched and nothing is there; a search PayPal refuses (403), one with more pages than are read, or
+ * a charge older than the search reaches throws, telling the admin to look in PayPal, as nothing paid can't be known.
  */
 async function taggedCapture(p: Payments, ctx: RunActionCtx, c: Checkout, now: number): Promise<FoundTransaction | null> {
-  const start = Math.max(c.createdAt - 5 * 60_000, now - 31 * DAY + 60_000)
+  const start = c.createdAt - 5 * 60_000
+  const end = Math.min((c.lastTriedAt ?? c.createdAt) + 60 * 60_000, now)
+  if (start < now - 31 * DAY + 60_000) throw new ConvexError(`This charge is older than PayPal's Transaction Search reaches (31 days). ${LOOK_IN_PAYPAL}`)
   try {
     for (let page = 1; page <= SEARCH_PAGES; page++) {
-      const res = await p.withPaypal(ctx, (call) => searchTransactions(call, { start, end: now, page }))
+      const res = await p.withPaypal(ctx, (call) => searchTransactions(call, { start, end, page }))
       const hit = res.transactions.find((t) => {
         const tag = parseTag(t.customField)
         return tag?.app === p.app && tag.id === c.id && t.amountCents > 0 && (t.status === 'S' || t.status === 'P')
@@ -275,14 +281,12 @@ async function taggedCapture(p: Payments, ctx: RunActionCtx, c: Checkout, now: n
       if (hit) return hit
       if (page >= res.totalPages) return null
     }
-    return null
   } catch (err) {
-    if (err instanceof ProcessorError && err.status === 403) {
-      console.info('payments: PayPal Transaction Search isn’t enabled for this REST app, so a charge given up can’t be looked for there.')
-      return null
-    }
+    if (err instanceof ProcessorError && err.status === 403)
+      throw new ConvexError(`PayPal's Transaction Search isn't enabled for this app, so this charge can't be looked for there. ${LOOK_IN_PAYPAL}`)
     throw err
   }
+  throw new ConvexError(`PayPal has too many payments around this charge to be sure none of them is it. ${LOOK_IN_PAYPAL}`)
 }
 
 /**

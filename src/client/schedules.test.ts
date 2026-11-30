@@ -978,6 +978,41 @@ describe('one payment per period', () => {
     expect(await s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })).toEqual({ status: 'failed' })
     expect(await s.schedule(scheduleId)).toMatchObject({ status: 'past_due', period: '2030-02' })
   })
+
+  test('PayPal, no order id: a search PayPal refuses (403) is not taken as nothing paid; the admin is told to look in PayPal', async () => {
+    const s = setup()
+    const { checkoutId } = await paypalSchedule(s)
+    pp.enableSearch(false)
+    vi.setSystemTime((await s.status(checkoutId)).lastTriedAt! + 4 * 60 * 60_000)
+    await expect(s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })).rejects.toThrow(/Transaction Search.*Look for it in PayPal/)
+    expect(await s.status(checkoutId)).toMatchObject({ status: 'pending' })
+  })
+
+  test('PayPal, no order id: more pages than the search reads, or a charge older than the search reaches, is not taken as nothing paid', async () => {
+    const s = setup()
+    const { checkoutId } = await paypalSchedule(s)
+    const triedAt = (await s.status(checkoutId)).lastTriedAt!
+    pp.enableSearch()
+    pp.searchPageSize(1)
+    for (let i = 0; i < 25; i++) pp.addActivity({ at: triedAt - 60_000, cents: 100 + i })
+    vi.setSystemTime(triedAt + 4 * 60 * 60_000)
+    await expect(s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })).rejects.toThrow(/too many.*Look for it in PayPal/)
+    pp.searchPageSize(500)
+    vi.setSystemTime(triedAt + 32 * 24 * 60 * 60_000)
+    await expect(s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })).rejects.toThrow(/older than.*Look for it in PayPal/)
+    expect(await s.status(checkoutId)).toMatchObject({ status: 'pending' })
+  })
+
+  test('PayPal, no order id: the search covers only from the charge to an hour after its last try', async () => {
+    const s = setup()
+    const { checkoutId } = await paypalSchedule(s)
+    const c = await s.status(checkoutId)
+    pp.enableSearch()
+    vi.setSystemTime(c.lastTriedAt! + 5 * 60 * 60_000)
+    await s.t.action(api.payments.giveUpCharge, { auth: 'boss', checkoutId })
+    const search = pp.calls.filter((x) => x.path === '/v1/reporting/transactions').map((x) => [Date.parse(x.query.get('start_date')!), Date.parse(x.query.get('end_date')!)])
+    expect(search).toEqual([[Math.floor((c.createdAt - 5 * 60_000) / 1000) * 1000, Math.floor((c.lastTriedAt! + 60 * 60_000) / 1000) * 1000]])
+  })
 })
 
 describe('a first payment after its checkout closed', () => {
