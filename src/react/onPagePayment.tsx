@@ -12,7 +12,7 @@ import { ConvexError } from 'convex/values'
 import { quote, type QuoteInputs } from '../core/fees.js'
 import type { Method, Processor } from '../core/types.js'
 import type { OnPagePayment as OnPage, StartedOnPage, StartedRedirect } from '../client/index.js'
-import { Fallback, type Load } from './embedded.js'
+import { Fallback, useReportBusy, type Load } from './embedded.js'
 import { payerMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import { PaypalCaptureButton } from './paypalButtons.js'
@@ -105,6 +105,16 @@ interface Shared {
    * leave them out and Link's email box has the email; PayPal's card fields leave out the name, which the library puts on the order.
    */
   payer?: Payer
+  /**
+   * false hides Link (Stripe's saved-details wallet, with its bank payments on the card tab) on Stripe's forms. Default:
+   * Link shows where Stripe offers it. The intents need nothing to match.
+   */
+  link?: boolean
+  /**
+   * True from a press until it settles (the app's start, then Stripe's confirm or PayPal's approval and capture), false
+   * after: the app holds what would change the payment under it (the amount, the frequency) as the tabs are held.
+   */
+  onBusy?: (busy: boolean) => void
   classNames?: OnPagePaymentClassNames
 }
 
@@ -230,15 +240,16 @@ function Picker({ props, inputs }: { props: OnPagePaymentProps; inputs: QuoteInp
   const cardProcessor = useCardProcessor(props, inputs)
   const lastRef = useRef<string | undefined>(undefined)
   const [reported, setReported] = useState<Reported | null>(null)
-  if (!tab) return null
   const processorOf = (m: Method): Processor => (m === 'card' ? (props.retry ? 'stripe' : cardProcessor) : m === 'ach' ? 'stripe' : 'paypal')
-  const method = tab.method
-  const processor = processorOf(method)
-  const form = formOf(method, processor)
+  const form = tab ? formOf(tab.method, processorOf(tab.method)) : null
   // A form that never reported (a note in its place, a form not shown yet) is loading and idle, whatever the last one said.
   const mine = reported?.form === form ? reported : null
-  const load = mine?.load ?? 'loading'
   const busy = mine?.busy ?? false
+  useReportBusy(busy, props.onBusy)
+  if (!tab || !form) return null
+  const method = tab.method
+  const processor = processorOf(method)
+  const load = mine?.load ?? 'loading'
   const report = {
     onLoad: (l: Load) => setReported((r) => ({ form, load: l, busy: r?.form === form && r.busy })),
     onBusy: (b: boolean) => setReported((r) => ({ form, load: r?.form === form ? r.load : 'loading', busy: b })),
@@ -368,6 +379,7 @@ function NewPanel({
       navigate={p.navigate}
       disabled={p.disabled}
       appearance={p.appearance}
+      link={p.link}
       onLoad={onLoad}
       onBusy={onBusy}
     />
@@ -408,6 +420,7 @@ function RetryPanel({ p, tab, label, onLoad, onBusy }: { p: RetryOnPagePaymentPr
       disabled={p.disabled}
       payer={p.payer}
       appearance={p.appearance}
+      link={p.link}
       returnUrl={p.retry.returnUrl}
       onLoad={onLoad}
       onBusy={onBusy}

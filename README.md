@@ -224,8 +224,9 @@ merely opening forms use up a payer's tries.
   can be pressed again. When `onSaved` throws after Stripe saved the method (a bid too low, say), the
   next press calls `onSaved` again with the same method rather than saving another, unless the payer
   changed the fields.
-- **`payer`** (optional, `{ name, email }`, both forms) works as on `StripeOnPagePayment`: Stripe's name and email
-  fields are left out, Link's email box has the email, and both go on the method at the confirm.
+- **`payer`** (optional, `{ name, email, phone? }`, both forms) works as on `StripeOnPagePayment`: Stripe's name and email
+  fields are left out, Link's email box has the email (its mobile number box the phone), and name and email go on the method at the confirm.
+- **`link={false}`** (both forms, and `StripeOnPagePayment`) hides Link, as on `StripeOnPagePayment`.
 - **`appearance`** is Stripe's Appearance API; the frames can't see the page's CSS, so pass literal
   colors, dark ones on a dark page. A new one restyles the form in place, keeping what was typed.
   Rather than copying the palette by hand, read it from the page with `usePageTheme` (below).
@@ -274,6 +275,11 @@ component, built from the pieces below. The app gives the tabs it allows and the
   its `redirectUrl` (`leave`, default a full page load). Nothing is started until that press.
 - **Look.** `appearance` and `paypalStyle` from `usePageTheme`, `paypalButtonStyle` for PayPal's button, and
   `classNames` (`root`, `tabList`, `tab`, `selectedTab`, `hint`, `panel`, `fallback`) added to the library's own.
+- **`onBusy(busy)`** is true from a press until it settles: the app's `start`, then Stripe's confirm (a card's security
+  check included), or PayPal's window and the capture; false once it is paid, declined, refused or PayPal's window is
+  closed. The tabs are held then; hold the app's own controls that change the payment (amount, frequency) on it too.
+- **`link={false}`** hides Link on Stripe's forms (`link` is passed to `StripeOnPagePayment` / `StripeRetryPayment`,
+  below). `payer.phone` fills in Link's mobile number.
 - **Retry mode** (`retry={{ amountCents, start, onPaid, returnUrl? }}`): paying a declined off-session charge on the
   page (a bid's retry). The amount is the checkout's. The card tab is Stripe's form for a card or a bank account (the
   PaymentIntent `retryOnSession` makes allows both, so a bank tab isn't shown); the PayPal tab is PayPal's button.
@@ -354,7 +360,16 @@ const start = async () => {
 - **`payer`** hides Stripe's own name and email fields, fills them in as the Payment Element's `defaultValues` (so
   Link's "Secure, fast checkout with Link" box has the email, as Stripe recommends) and puts them on the payment method
   at the confirm (a bank account needs both). A new name or email is filled in in place. Without it Stripe asks for what
-  a method needs. On `PaypalOnPagePayment` (and `PaypalCardPayment`, `PaypalCardFields`) a `payer` with a name leaves
+  a method needs. `payer.phone` (optional, as typed or E.164; a US number of 10 digits is sent as `+1…`) fills in the
+  mobile number Link asks for when the payer saves their details with Link; it isn't put on the payment method.
+- **`link={false}`** hides Link (Stripe's Payment Element option `wallets.link: 'never'`): no "Secure, fast checkout
+  with Link" box, and none of Link's own payments, its bank payments ("Bank", sometimes with cash back) on a card form
+  included. Default: Link shows where Stripe offers it (switched on in the Dashboard). It changes only what Stripe's form
+  shows: the library's intents allow `card` (and `us_bank_account`), and a payment through Link is a `card`
+  PaymentMethod, so nothing changes on the server. Link's bank payments alone can't be turned off from the API: Stripe
+  offers them only on a form without `us_bank_account` (so a card-only form, such as `OnPagePayment`'s card tab); they
+  come with Link, and the Dashboard has only Link's payment method settings and, in its Link settings, whether cash-back
+  offers show. Changing `link` makes the form again. On `PaypalOnPagePayment` (and `PaypalCardPayment`, `PaypalCardFields`) a `payer` with a name leaves
   out PayPal's name field: PayPal's Card Fields can't be filled in (their fields take only `placeholder`, `style` and
   `inputEvents`), so the library puts the name of the payer the app's `start` (or `setupPaypalMethod`) passed on the
   order (`payer.name`, or the card's `name` on an order or setup token that saves a card), and PayPal puts it on the

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES } from '../core/savedMethods.js'
 import { forgetScripts, STRIPE_JS } from './embedded.js'
 import { StripeOnPagePayment, StripeRetryPayment, StripeSaveMethod, NO_AMOUNT_NOTE, WRONG_PROCESSOR } from './stripe.js'
-import { onPagePaymentElementsOptions, retryPaymentElementsOptions, saveMethodElementsOptions, type StripeAppearance } from './stripeElements.js'
+import { onPagePaymentElementsOptions, phoneForStripe, retryPaymentElementsOptions, saveMethodElementsOptions, type StripeAppearance } from './stripeElements.js'
 import { useStripeSetupReturn } from './stripeSetupReturn.js'
 import type { OnPagePayment } from '../client/index.js'
 
@@ -626,4 +626,47 @@ test('setup return: not finished is failed, still confirming is processing; Stri
   expect(await answerFor({ setupIntent: { status: 'processing', payment_method: 'pm_9' } }, 'b')).toEqual({ state: 'processing' })
   expect(await answerFor({ error: { message: 'No such setupintent' } }, 'c')).toEqual({ state: 'unknown' })
   expect(await answerFor('no-script', 'd')).toEqual({ state: 'unknown' })
+})
+
+test('the payer’s phone goes to Stripe as E.164 when it plainly is a number (US numbers as +1…), else as typed; blank is none', () => {
+  expect(phoneForStripe('(413) 555-0123')).toBe('+14135550123')
+  expect(phoneForStripe('1-413-555-0123')).toBe('+14135550123')
+  expect(phoneForStripe(' +44 20 7946 0958 ')).toBe('+442079460958')
+  expect(phoneForStripe('555-0123')).toBe('555-0123')
+  expect(phoneForStripe('+1 23')).toBe('+1 23')
+  expect(phoneForStripe('  ')).toBeUndefined()
+  expect(phoneForStripe(undefined)).toBeUndefined()
+})
+
+test('on-page: the payer’s phone fills in Link’s mobile number; it isn’t added to the billing details sent at the confirm', async () => {
+  const payer = { name: 'Ada Lovelace', email: 'ada@example.org', phone: '413.555.0123' }
+  render(<StripeOnPagePayment publishableKey="pk_test_1" amountCents={2_500} payer={payer} start={() => Promise.resolve(stripeOnPage(1))} submitLabel="Give $25" navigate={vi.fn()} />)
+  const button = await ready('Give $25')
+  expect(made[0].element).toMatchObject({ defaultValues: { billingDetails: { name: 'Ada Lovelace', email: 'ada@example.org', phone: '+14135550123' } } })
+  await press(button)
+  expect(confirmPayment.mock.calls[0][0].confirmParams).toMatchObject({ payment_method_data: { billing_details: { name: 'Ada Lovelace', email: 'ada@example.org' } } })
+  expect(confirmPayment.mock.calls[0][0].confirmParams).not.toHaveProperty('payment_method_data.billing_details.phone')
+})
+
+test('link false hides Link on each Stripe form (wallets.link never), with the same Elements options as the intents', async () => {
+  const save = render(
+    <StripeSaveMethod publishableKey="pk_test_1" link={false} createSetupIntent={() => Promise.resolve('seti_1_secret_x')} onSaved={() => Promise.resolve()} submitLabel="Place bid" />,
+  )
+  await ready('Place bid')
+  expect(made[0].element).toEqual({ paymentMethodOrder: ['card', 'us_bank_account'], wallets: { link: 'never' } })
+  expect(made[0].options).toEqual({ ...saveMethodElementsOptions([]), appearance: {} })
+  save.unmount()
+  const retry = render(<StripeRetryPayment publishableKey="pk_test_1" link={false} amountCents={1_000} createPayment={() => Promise.resolve('pi_1_secret_x')} onPaid={vi.fn()} submitLabel="Pay $10" />)
+  await ready('Pay $10')
+  expect(made[1].element).toEqual({ paymentMethodOrder: ['card', 'us_bank_account'], wallets: { link: 'never' } })
+  retry.unmount()
+  const payer = { name: 'Ada Lovelace', email: 'ada@example.org' }
+  const props = { publishableKey: 'pk_test_1', amountCents: 2_500, methods: ['card'] as const, payer, start: () => Promise.resolve(stripeOnPage(1)), submitLabel: 'Give $25' }
+  const { rerender } = render(<StripeOnPagePayment {...props} link={false} />)
+  await ready('Give $25')
+  expect(made[2].element).toMatchObject({ wallets: { link: 'never' }, fields: { billingDetails: { name: 'never', email: 'never' } } })
+  expect(made[2].options).toEqual({ ...onPagePaymentElementsOptions(2_500, { methods: ['card'] }), appearance: {} })
+  rerender(<StripeOnPagePayment {...props} />)
+  await waitFor(() => expect(made).toHaveLength(4))
+  expect(made[3].element).not.toHaveProperty('wallets')
 })

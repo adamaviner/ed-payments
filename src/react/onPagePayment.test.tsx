@@ -16,7 +16,7 @@ const served: { inputs: QuoteInputs | undefined } = { inputs: undefined }
 vi.mock('convex/react', () => ({ useAction: () => capture, useQuery: () => served.inputs }))
 
 type StripeError = { message: string; type?: string; payment_intent?: { id: string; status: string } }
-type Made = { options: Record<string, unknown>; updates: unknown[]; handlers: Record<string, (e: unknown) => void>; destroyed: boolean }
+type Made = { options: Record<string, unknown>; element: Record<string, unknown> | null; updates: unknown[]; handlers: Record<string, (e: unknown) => void>; destroyed: boolean }
 type ButtonOptions = {
   fundingSource?: string
   createOrder: () => Promise<string>
@@ -55,10 +55,11 @@ beforeEach(() => {
   })
   win().Stripe = () => ({
     elements: (options: Record<string, unknown>) => {
-      const m: Made = { options, updates: [], handlers: {}, destroyed: false }
+      const m: Made = { options, element: null, updates: [], handlers: {}, destroyed: false }
       made.push(m)
       return {
-        create: () => ({
+        create: (_type: string, o: Record<string, unknown>) => ({
+          ...((m.element = o), {}),
           on: (event: string, handler: (e: unknown) => void) => {
             m.handlers[event] = handler
           },
@@ -598,4 +599,82 @@ test('picker: each press tells the app’s start the total the page showed and w
     { method: 'ach', processor: 'stripe', totalCents: 1_009, replaces: 'co_1' },
     { method: 'paypal', processor: 'paypal', totalCents: 1_061, replaces: 'co_2' },
   ])
+})
+
+test('picker: onBusy is true from a Stripe press through the app’s start and Stripe’s confirm, and false once a decline settles it', async () => {
+  let started: (s: StartedOnPage) => void = () => {}
+  let confirmed: (r: { error?: StripeError }) => void = () => {}
+  const start = vi.fn(() => new Promise<StartedOnPage>((resolve) => (started = resolve)))
+  confirmPayment.mockImplementation(() => new Promise((resolve) => (confirmed = resolve)))
+  const busy: boolean[] = []
+  render(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} onBusy={(b) => busy.push(b)} />)
+  await finish(STRIPE_JS)
+  await press(await enabled('Give $25'))
+  expect(busy.at(-1)).toBe(true)
+  await act(async () => started(stripeStarted(1)))
+  await waitFor(() => expect(confirmPayment).toHaveBeenCalled())
+  expect(busy.at(-1)).toBe(true)
+  await act(async () => confirmed({ error: { type: 'card_error', message: 'Your card was declined.' } }))
+  await screen.findByText('Your card was declined.')
+  expect(busy.at(-1)).toBe(false)
+  expect(busy.filter((b, i) => b !== busy[i - 1])).toEqual([false, true, false])
+})
+
+test('picker: onBusy is true from a PayPal press (the order made, PayPal’s window, the capture) until PayPal’s window closes or the capture settles', async () => {
+  const start = vi.fn(() => Promise.resolve(paypalStarted(1)))
+  let answer: (r: { status: string; declined?: true }) => void = () => {}
+  capture.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+  const busy: boolean[] = []
+  render(<OnPagePayment {...props(start)} amountCents={2_500} tabs={TABS} method="paypal" navigate={vi.fn()} onBusy={(b) => busy.push(b)} />)
+  await finish(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => void (await buttons[0].createOrder()))
+  expect(busy.at(-1)).toBe(true)
+  expect(screen.getAllByRole('tab').every((t) => t.hasAttribute('disabled'))).toBe(true)
+  act(() => buttons[0].onCancel())
+  expect(busy.at(-1)).toBe(false)
+  const orderId = await act(async () => await buttons[0].createOrder())
+  let approving: Promise<void> = Promise.resolve()
+  act(() => void (approving = buttons[0].onApprove({ orderID: orderId }, {})))
+  expect(busy.at(-1)).toBe(true)
+  await act(async () => {
+    answer({ status: 'pending', declined: true })
+    await approving
+  })
+  expect(busy.at(-1)).toBe(false)
+  expect(busy.filter((b, i) => b !== busy[i - 1])).toEqual([false, true, false, true, false])
+})
+
+test('picker: a start the app refuses ends the PayPal press, so onBusy goes back to false', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  let refuse: (err: unknown) => void = () => {}
+  const start = vi.fn(() => new Promise<StartedOnPage>((_resolve, reject) => (refuse = reject)))
+  const busy: boolean[] = []
+  render(<OnPagePayment {...props(start)} amountCents={2_500} tabs={TABS} method="paypal" onBusy={(b) => busy.push(b)} />)
+  await finish(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  let pressed: Promise<unknown> = Promise.resolve()
+  act(() => void (pressed = buttons[0].createOrder().catch((err: unknown) => buttons[0].onError(err))))
+  await waitFor(() => expect(busy.at(-1)).toBe(true))
+  await act(async () => {
+    refuse(new ConvexError('That gift is closed.'))
+    await pressed
+  })
+  expect(screen.getByRole('alert').textContent).toBe('That gift is closed.')
+  expect(busy.filter((b, i) => b !== busy[i - 1])).toEqual([false, true, false])
+  expect(screen.getAllByRole('tab').some((t) => t.hasAttribute('disabled'))).toBe(false)
+})
+
+test('picker: link false hides Link on Stripe’s form, and the payer’s phone fills in Link’s mobile number, the intents’ options unchanged', async () => {
+  const start = vi.fn(() => Promise.resolve(stripeStarted(1)))
+  const payer = { name: 'Ada Lovelace', email: 'ada@example.org', phone: '(413) 555-0123' }
+  const { rerender } = render(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} payer={payer} />)
+  await finish(STRIPE_JS)
+  await enabled('Give $25')
+  expect(made[0].element).toMatchObject({ defaultValues: { billingDetails: { name: 'Ada Lovelace', email: 'ada@example.org', phone: '+14135550123' } } })
+  expect(made[0].element).not.toHaveProperty('wallets')
+  rerender(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} payer={payer} link={false} />)
+  await waitFor(() => expect(made).toHaveLength(2))
+  expect(made[1].element).toMatchObject({ wallets: { link: 'never' }, fields: { billingDetails: { name: 'never', email: 'never' } } })
+  expect(made[1].options).toEqual(made[0].options)
 })

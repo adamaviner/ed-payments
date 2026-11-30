@@ -35,14 +35,15 @@ export interface StripeError {
   /** The PaymentIntent a confirm was refused for, when Stripe names it. */
   payment_intent?: { id?: string; status?: string }
 }
-/** The Payment Element's own options: the order of the tabs, and the billing details it doesn't ask for. */
+/** The Payment Element's own options: the order of the tabs, the billing details it doesn't ask for, and Link hidden. */
 export interface ElementOptions {
   paymentMethodOrder: string[]
   fields?: { billingDetails: { name: 'never'; email: 'never' } }
+  wallets?: { link: 'never' }
 }
 /** What the Payment Element starts with (https://docs.stripe.com/js/elements_object/create_payment_element): Link's email box reads the email. */
 export interface DefaultValues {
-  billingDetails: { name: string; email: string }
+  billingDetails: { name: string; email: string; phone?: string }
 }
 export interface PaymentElement {
   mount(el: HTMLElement): void
@@ -76,6 +77,12 @@ export const stripeJs = () => (window as unknown as { Stripe?: (publishableKey: 
 export interface Payer {
   name: string
   email: string
+  /**
+   * Their phone number, as typed or in E.164 (+14135550123): it fills in the mobile number Link asks for when the payer
+   * saves their details with Link. A US number of 10 digits (or 11 starting with 1) is sent as +1…, one starting with +
+   * as + and its digits; anything else as typed.
+   */
+  phone?: string
 }
 
 /** The method options for these types only, e.g. none for a card alone. */
@@ -111,9 +118,34 @@ export function onPagePaymentElementsOptions(amountCents: number, o: { saveForLa
 export const ELEMENT_OPTIONS: ElementOptions = { paymentMethodOrder: [...SAVED_METHOD_TYPES] }
 
 /** With the payer given by the app: Stripe's fields don't ask their name and email again. */
-export const PAYER_FIELDS: ElementOptions = { ...ELEMENT_OPTIONS, fields: { billingDetails: { name: 'never', email: 'never' } } }
+const PAYER_FIELDS: ElementOptions = { ...ELEMENT_OPTIONS, fields: { billingDetails: { name: 'never', email: 'never' } } }
 
-export const defaultValuesFor = (payer: Payer): DefaultValues => ({ billingDetails: { name: payer.name, email: payer.email } })
+/** A phone number as Stripe's fields read it (E.164) when it is plainly one; else as typed, trimmed; none when blank. */
+export function phoneForStripe(phone: string | undefined): string | undefined {
+  const typed = phone?.trim()
+  if (!typed) return undefined
+  const digits = typed.replace(/\D/g, '')
+  if (typed.startsWith('+')) return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : typed
+  if (digits.length === 10) return `+1${digits}`
+  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`
+  return typed
+}
+
+export const defaultValuesFor = (payer: Payer): DefaultValues => {
+  const phone = phoneForStripe(payer.phone)
+  return { billingDetails: { name: payer.name, email: payer.email, ...(phone ? { phone } : {}) } }
+}
+
+/**
+ * The Payment Element's options for a form: the payer's name and email not asked again when the app gives them, and Link
+ * hidden when the app turns it off (link false). Link is Stripe's display only (wallets.link 'never'): the intents the
+ * library makes allow card and us_bank_account, which a payment through Link is too (a card PaymentMethod), so they
+ * need nothing to match.
+ */
+export const elementOptionsFor = (payer: Payer | undefined, link = true): ElementOptions => {
+  const base = payer ? PAYER_FIELDS : ELEMENT_OPTIONS
+  return link ? base : { ...base, wallets: { link: 'never' } }
+}
 
 /** The payer's name and email on the payment method at the confirm, as Stripe needs them once its fields don't ask (a bank account's name, say). */
 export const billingFor = (payer: Payer | undefined) => (payer ? { payment_method_data: { billing_details: { name: payer.name, email: payer.email } } } : {})

@@ -2,6 +2,23 @@
 
 What changed in each release, and what an app that uses the library has to do about it. Newest first.
 
+## v0.12.1
+
+Not breaking; new options for the React forms only.
+
+- **`onBusy` on `OnPagePayment`:** true from a press until it settles (the app's `start`, then Stripe's confirm or
+  PayPal's window and capture), false after. Hold the app's own controls that change the payment (amount, frequency) on it,
+  as the tabs are held. `PaypalCaptureButton`'s `onBusy` (behind the PayPal tab) now covers the press from the order being
+  made, not only the capture.
+- **`payer.phone`** (optional, on `OnPagePayment`, `StripeOnPagePayment`, `StripeSaveMethod`, `StripeRetryPayment`):
+  fills in the mobile number Link asks for when the payer saves their details with Link. US numbers are sent as `+1…`.
+  Server-side payers are unchanged.
+- **`link={false}`** (same components): hides Link on Stripe's form (`wallets.link: 'never'`), its bank payments
+  included. The server's intents need nothing. Link's bank payments can't be turned off alone from the API: Stripe offers
+  them only where the form has no bank account (`us_bank_account`), so on a card-only form. They come with Link
+  (Stripe: "automatically enabled when you turn on Link"); what Stripe's Dashboard offers is its payment method settings
+  for Link and, in its Link settings, whether cash-back offers show.
+
 ## v0.12.0
 
 Breaking for hosts, in short: refusals the payer reads must be `ConvexError` / `refuse()`; a Stripe method saved outside the
