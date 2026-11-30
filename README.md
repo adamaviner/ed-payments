@@ -47,7 +47,7 @@ export const payments = definePayments(components.payments, {
 })
 
 export const { sweep, reconcile, cleanup, issuesDigest, charge, schedules } = payments.worker() // schedules: only with schedules
-export const { completeReturn, cancelCheckout, quoteInputs } = payments.publicApi() // quoteInputs: for OnPagePayment
+export const { completeReturn, cancelCheckout, quoteInputs, paypalClientId } = payments.publicApi() // quoteInputs, paypalClientId: for OnPagePayment
 ```
 
 Two calls, not one: the references in `withCallbacks` name the app's own modules, this one included,
@@ -272,7 +272,7 @@ component, built from the pieces below. The app gives the tabs it allows and the
   as `shown`, so the button can't say another amount than the one charged (a `hint` function shows once the rates have
   come). Plain strings still work.
 - **The card fields** are the processor `quote({ amountCents, method: 'card', coverFee }, fees, { cardProcessors })` gives
-  with the server's own inputs (`quoteInputs`: the rates given to `definePayments` and the processors with keys), so the
+  with the server's own inputs (`quoteInputs`: the rates given to `definePayments` and the processors with keys, within its `cardProcessors`), so the
   page and `payments.quote` work from one copy of the rates. The fields show once those have come (one query, followed
   as it changes). Crossing the price line swaps
   Stripe's Payment Element for PayPal's card fields (or back), which clears a half-typed card. Stripe's form shows the
@@ -305,7 +305,7 @@ component, built from the pieces below. The app gives the tabs it allows and the
 const theme = usePageTheme(COLORS)
 ;<OnPagePayment
   stripePublishableKey={STRIPE_PUBLISHABLE_KEY}
-  paypalClientId={PAYPAL_CLIENT_ID}
+  paypalClientId={useQuery(api.payments.paypalClientId) ?? undefined} // or the app's own copy of the public id
   completeReturn={api.payments.completeReturn}
   tabs={[
     { method: 'card', label: 'Card', submitLabel: ({ totalCents }) => `Give ${dollars(totalCents)}` },

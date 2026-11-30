@@ -5,9 +5,9 @@ import { ConvexError } from 'convex/values'
 import { approveUrl, paypal } from '../core/paypal.js'
 import { stripeMethodType } from '../core/savedMethods.js'
 import { stripe } from '../core/stripe.js'
-import { isMethodFor, tagFor, type Method } from '../core/types.js'
+import { isMethodFor, tagFor, type Method, type Ref } from '../core/types.js'
 import type { EmbeddedPayment, OnPagePayment, Payments, RunActionCtx, StartArgs, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
-import { PAID_SENTENCE, attachStarted, reuseOrClose } from './hostedReuse.js'
+import { PAID_SENTENCE, attachStarted, resolveRef, reuseOrClose } from './hostedReuse.js'
 import { cleanPayer, serverErrorText, refuseChangedQuote, withParam } from './util.js'
 
 const DEFAULT_EXPIRY_MS = 3 * 60 * 60_000
@@ -28,8 +28,9 @@ export const MAX_START_OVERS = 4
 export const STALE_PRESS = 'This payment was changed in another tab or press. Please reload the page and try again.'
 
 /** @internal start for a one-off: a checkout another press already replaced is followed to the one that replaced it. */
-export async function start(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown>): Promise<StartedRedirect | StartedEmbedded | StartedOnPage> {
-  refuseChangedQuote(a)
+export async function start(p: Payments, ctx: RunActionCtx, args: StartArgs<unknown>): Promise<StartedRedirect | StartedEmbedded | StartedOnPage> {
+  refuseChangedQuote(args)
+  let a = await resolveRef(p, ctx, args)
   for (let hop = 0; hop < MAX_START_OVERS; hop++) {
     const r = await begin(p, ctx, a)
     if (!('replacedBy' in r)) return r
@@ -47,13 +48,19 @@ export interface ScheduleFirst {
 }
 
 /** @internal One try of a schedule's first payment (startScheduleCheckout): begin with the schedule it starts. */
-export async function beginScheduleFirst(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown>, save: ScheduleFirst): Promise<StartedRedirect | StartedEmbedded | StartedOnPage | Replaced> {
+export async function beginScheduleFirst(
+  p: Payments,
+  ctx: RunActionCtx,
+  a: StartArgs<unknown> & { ref: Ref },
+  save: ScheduleFirst,
+): Promise<StartedRedirect | StartedEmbedded | StartedOnPage | Replaced> {
   return await begin(p, ctx, a, save)
 }
 
 /** One try of start, or with `save` of a schedule's first payment (beginScheduleFirst). */
-async function begin(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown>, save?: ScheduleFirst): Promise<StartedRedirect | StartedEmbedded | StartedOnPage | Replaced> {
+async function begin(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown> & { ref: Ref }, save?: ScheduleFirst): Promise<StartedRedirect | StartedEmbedded | StartedOnPage | Replaced> {
   if (!isMethodFor(a.processor, a.method)) throw new ConvexError(`${a.processor === 'stripe' ? 'Stripe' : 'PayPal'} doesn’t take ${a.method} payments here.`)
+  if (a.method === 'card' && !p.takesCards(a.processor)) throw new ConvexError(`${a.processor === 'stripe' ? 'Stripe' : 'PayPal'} doesn’t take cards here.`)
   if (!Number.isInteger(a.amountCents) || a.amountCents < 1) throw new ConvexError('A checkout needs an amount of at least one cent.')
   p.checkContext(a.context)
   if (a.processor === 'stripe') p.stripeKeys()

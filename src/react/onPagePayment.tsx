@@ -11,7 +11,7 @@ import { useQuery } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { quote, type QuoteInputs } from '../core/fees.js'
 import type { Method, Processor } from '../core/types.js'
-import type { OnPagePayment as OnPage, StartedOnPage, StartedRedirect } from '../client/index.js'
+import type { OnPagePayment as OnPage, RetryStarted, StartedOnPage, StartedRedirect } from '../client/index.js'
 import { Fallback, useReportBusy, type Load } from './embedded.js'
 import { payerMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
@@ -63,8 +63,8 @@ export interface OnPageStartArgs {
   replaces?: string
 }
 
-/** What the app's retry start returns: payments.retryOnSession's answer for Stripe, payments.retryWithPaypal's for PayPal. */
-export type RetryStarted = { checkoutId: string; clientSecret: string } | { checkoutId: string; embedded: { processor: 'paypal'; orderId: string; clientId: string; returnUrl: string } }
+/** What the app's retry start returns: payments.retryOnSession's answer for Stripe, payments.retryWithPaypal's for PayPal (also from '@earthdance/payments'). */
+export type { RetryStarted }
 
 /** Classes added to the library's own (a class passed in is added, not swapped for a conflicting one). */
 export interface OnPagePaymentClassNames {

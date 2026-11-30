@@ -2,10 +2,10 @@
 // public entry: refused without the app's say-so, refused past their rate limits, refused with tampered
 // amounts, and no secret ever stored or said.
 import { ConvexError } from 'convex/values'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 'vitest'
 import { cronJobs } from 'convex/server'
 import { quote } from '../core/fees.js'
-import { definePayments, refuse, serverErrorText } from './index.js'
+import { definePayments, refuse, serverErrorText, type RetryStarted } from './index.js'
 import { payerMessage } from '../react/errors.js'
 import { app, context, crons, defined, payments, wiring } from '../testing/app.js'
 import { fakePaypal, type FakePaypal } from '../testing/fakePaypal.js'
@@ -205,6 +205,45 @@ describe('publicApi', () => {
     }
     const stripeOnly = definePayments(app.components.payments, { app: 'test', context, stripe: () => ({ secretKey: 'sk_test_fake', webhookSecret: 'whsec_fake' }) }).withCallbacks(wiring)
     expect(stripeOnly.quoteInputs()).toEqual({ fees: stripeOnly.fees, cardProcessors: ['stripe'] })
+  })
+
+  test('paypalClientId gives the page PayPal’s public client id, or null without PayPal keys', async () => {
+    expect(await createTest().query(api.payments.paypalClientId, {})).toBe('fake-client')
+    const stripeOnly = definePayments(app.components.payments, { app: 'test', context, stripe: () => ({ secretKey: 'sk_test_fake', webhookSecret: 'whsec_fake' }) }).withCallbacks(wiring)
+    const handler = (stripeOnly.publicApi().paypalClientId as unknown as { _handler: (ctx: unknown, a: object) => Promise<string | null> })._handler
+    expect(await handler({}, {})).toBeNull()
+  })
+
+  test('cardProcessors keeps cards off PayPal: quote, cardProcessorFor and quoteInputs give Stripe, and a PayPal card start or save is refused', async () => {
+    const stripeCards = definePayments(app.components.payments, { ...payments.options, cardProcessors: ['stripe'] }).withCallbacks(wiring)
+    // At $100 PayPal's card rate (1.99% + 49¢) is the cheaper one, so without the option a card goes there.
+    expect(payments.quote({ amountCents: 10_000, method: 'card', coverFee: true }).processor).toBe('paypal')
+    expect(stripeCards.quote({ amountCents: 10_000, method: 'card', coverFee: true }).processor).toBe('stripe')
+    expect(stripeCards.cardProcessorFor(10_000).processor).toBe('stripe')
+    expect(stripeCards.quoteInputs().cardProcessors).toEqual(['stripe'])
+    expect(stripeCards.quote({ amountCents: 10_000, method: 'paypal', coverFee: true }).processor).toBe('paypal')
+    const untouched = { runQuery: () => Promise.reject(new Error('asked')), runMutation: () => Promise.reject(new Error('asked')) }
+    const card = {
+      ref: { type: 'offering', id: 'o1' },
+      purpose: 'order',
+      description: 'A bowl',
+      amountCents: 10_000,
+      processor: 'paypal' as const,
+      method: 'card' as const,
+      payer: { email: 'ana@example.org' },
+      returnPath: '/r',
+      cancelPath: '/c',
+      context: {},
+    }
+    await expect(stripeCards.start(untouched, card)).rejects.toThrow('PayPal doesn’t take cards here.')
+    await expect(stripeCards.startOnPage(untouched, { ...card, shown: { processor: 'paypal', totalCents: 10_000 } })).rejects.toThrow('PayPal doesn’t take cards here.')
+    await expect(stripeCards.setupPaypalMethod(untouched, { owner: { type: 'user', id: 'u1' }, payer: { email: 'ana@example.org' }, kind: 'card' })).rejects.toThrow('PayPal doesn’t take cards here.')
+    expect(() => definePayments(app.components.payments, { ...payments.options, cardProcessors: [] })).toThrow(/cardProcessors/)
+  })
+
+  test('RetryStarted (from the server entry) is what retryOnSession and retryWithPaypal return', () => {
+    expectTypeOf<Awaited<ReturnType<typeof payments.retryOnSession>>>().toExtend<RetryStarted>()
+    expectTypeOf<Awaited<ReturnType<typeof payments.retryWithPaypal>>>().toExtend<RetryStarted>()
   })
 
   test('completeReturn says how it stands and nothing about the payer', async () => {
@@ -418,8 +457,8 @@ describe('rate limits on the saved-method entries', () => {
     ['completeReturn', 12, async (t) => await t.action(api.payments.completeReturn, { processor: 'stripe', token: await tokenFor(t) })],
     ['cancelCheckout', 12, async (t) => await t.action(api.payments.cancelCheckout, { checkoutId: await checkoutFor(t) })],
   ]
-  test('every publicApi entry has a row, but quoteInputs: a query, which can’t count a try (it writes nothing), reads no table and asks no processor', () => {
-    expect(Object.keys(payments.publicApi()).sort()).toEqual(['completeReturn', 'cancelCheckout', 'quoteInputs'].sort())
+  test('every publicApi entry has a row, but quoteInputs and paypalClientId: queries, which can’t count a try (they write nothing), read no table and ask no processor', () => {
+    expect(Object.keys(payments.publicApi()).sort()).toEqual(['completeReturn', 'cancelCheckout', 'quoteInputs', 'paypalClientId'].sort())
     expect(cases.map(([name]) => name)).toEqual(expect.arrayContaining(['completeReturn', 'cancelCheckout']))
   })
   test('cancelCheckout for a checkout that doesn’t exist counts nothing, so made-up ids can’t use up the shared limit', async () => {

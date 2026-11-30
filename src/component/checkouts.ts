@@ -564,6 +564,32 @@ export const byRef = query({
   },
 })
 
+/** Past every id that starts with a prefix: the highest one-unit character after it (an id with a rarer one there sorts past it). */
+const AFTER_PREFIX = String.fromCharCode(0xffff)
+
+/**
+ * An app's checkouts whose ref is of `type` with an id starting with `prefix` (e.g. every test payment of one admin, each
+ * under its own ref), a page at a time. An index range, not a scan: in ref id order (a ref's own checkouts together), not
+ * by time, so sort a page by createdAt when the order matters.
+ */
+export const byRefPrefix = query({
+  args: { app: v.string(), type: v.string(), prefix: v.string(), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(checkoutView),
+  handler: async (ctx, { app, type, prefix, paginationOpts }) => {
+    const page = await ctx.db
+      .query('checkouts')
+      .withIndex('by_app_ref_purpose_status', (q) =>
+        q
+          .eq('app', app)
+          .eq('ref.type', type)
+          .gte('ref.id', prefix)
+          .lt('ref.id', prefix + AFTER_PREFIX),
+      )
+      .paginate(paginationOpts)
+    return { ...page, page: page.page.filter((c) => c.ref.id.startsWith(prefix)).map(view) }
+  },
+})
+
 export const list = query({
   args: { paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(checkoutView),

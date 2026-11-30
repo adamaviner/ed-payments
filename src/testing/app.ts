@@ -174,12 +174,13 @@ export const defined = app.defineModules({
         limitKey: v.optional(v.string()),
         kind: v.optional(v.literal('onPage')),
         refId: v.optional(v.string()),
+        appTag: v.optional(v.string()),
         now: v.number(),
       },
       handler: async (ctx, a): Promise<string> =>
         await ctx.runMutation(app.components.payments.checkouts.create, {
           kind: a.kind,
-          app: 'test',
+          app: a.appTag ?? 'test',
           ref: { type: 'offering', id: a.refId ?? 'o1' },
           purpose: 'order',
           description: 'A bowl',
@@ -250,10 +251,11 @@ export const defined = app.defineModules({
         description: v.optional(v.string()),
         returnPath: v.optional(v.string()),
         limitKey: v.optional(v.string()),
+        refPrefix: v.optional(v.string()),
       },
       handler: async (ctx, a): Promise<StartedOnPage> =>
         await payments.start(ctx, {
-          ref: { type: a.refType ?? 'offering', id: a.refId ?? 'o1' },
+          ref: a.refPrefix !== undefined ? { type: a.refType ?? 'offering', prefix: a.refPrefix } : { type: a.refType ?? 'offering', id: a.refId ?? 'o1' },
           purpose: a.purpose ?? 'order',
           description: a.description ?? 'A bowl',
           amountCents: a.amountCents ?? 2500,
@@ -277,6 +279,10 @@ export const defined = app.defineModules({
       },
     }),
     status: app.query({ args: { id: v.string() }, handler: async (ctx, { id }) => await payments.status(ctx, id) }),
+    byPrefix: app.query({
+      args: { type: v.string(), prefix: v.string(), numItems: v.number(), cursor: v.union(v.string(), v.null()) },
+      handler: async (ctx, { type, prefix, numItems, cursor }) => await payments.forRefPrefix(ctx, { type, prefix, paginationOpts: { numItems, cursor } }),
+    }),
     requestRefund: app.mutation({
       args: { checkoutId: v.string(), amountCents: v.optional(v.number()), reason: v.string() },
       handler: async (ctx, a): Promise<string> => await payments.requestRefund(ctx, { ...a, by: 'admin' }),
@@ -456,10 +462,11 @@ export const defined = app.defineModules({
         gift: v.optional(v.string()),
         donor: v.optional(v.string()),
         shown: v.optional(shown),
+        refPrefix: v.optional(v.string()),
       },
       handler: async (ctx, a): Promise<StartedOnPage & { scheduleId?: string }> =>
         await payments.startOnPage(ctx, {
-          ref: { type: 'gift', id: a.gift ?? 'g1' },
+          ref: a.refPrefix !== undefined ? { type: 'gift', prefix: a.refPrefix } : { type: 'gift', id: a.gift ?? 'g1' },
           purpose: 'donation',
           description: a.monthly ? 'Monthly gift' : 'Gift',
           amountCents: a.amountCents ?? 2500,

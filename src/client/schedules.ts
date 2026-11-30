@@ -11,6 +11,7 @@ import { isMethodFor, type Method, type Payer, type Processor, type Ref } from '
 import type { Payments, RunActionCtx, RunMutationCtx, RunQueryCtx, SchedulerCtx, StartArgs, StartUi, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
 import { getOrderOrNull, orderVault } from '../core/paypal.js'
 import { MAX_START_OVERS, STALE_PRESS, beginScheduleFirst, paypalSavedArgs, reuseOrClose, start, type Replaced } from './hosted.js'
+import { resolveRef } from './hostedReuse.js'
 import { chargeOffSession, chargeTarget } from './offSession.js'
 import { ensureCustomer, verifyOwner } from './saved.js'
 import { savePaypalMethod } from './paypalVault.js'
@@ -85,8 +86,8 @@ export interface StartOnPageArgs<T> extends Omit<StartArgs<T>, 'ui' | 'shown'> {
  * purpose, so the reuse, double-press and dead-start rules of start apply across the switch, and the first payment in
  * the chain to settle is the one paid.
  */
-export async function startOnPage<T>(p: Payments, ctx: RunActionCtx, a: StartOnPageArgs<T>): Promise<StartedOnPage & { scheduleId?: string }> {
-  const { schedule, ...rest } = a
+export async function startOnPage<T>(p: Payments, ctx: RunActionCtx, args: StartOnPageArgs<T>): Promise<StartedOnPage & { scheduleId?: string }> {
+  const { schedule, ...rest } = await resolveRef(p, ctx, args)
   if (schedule) {
     const first = await startScheduleCheckout(p, ctx, { ...rest, ...schedule, ui: 'onPage' })
     if (!('onPage' in first)) throw new Error('An on-page start returned no on-page payment.')
@@ -166,6 +167,7 @@ async function startScheduleCheckoutOnce<T>(
   a: StartScheduleCheckoutArgs<T>,
 ): Promise<((StartedRedirect | StartedEmbedded | StartedOnPage) & { scheduleId: string }) | Replaced> {
   if (!isMethodFor(a.processor, a.method)) throw new ConvexError(`${a.processor === 'stripe' ? 'Stripe' : 'PayPal'} doesn’t take ${a.method} payments here.`)
+  if (a.method === 'card' && !p.takesCards(a.processor)) throw new ConvexError(`${a.processor === 'stripe' ? 'Stripe' : 'PayPal'} doesn’t take cards here.`)
   checkBase(p, a)
   const ui = a.ui ?? 'embedded'
   if (a.replaces) {
