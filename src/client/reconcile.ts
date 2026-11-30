@@ -20,6 +20,8 @@ export interface ReconcileResult {
   refundsRecorded: number
   /** Whether PayPal's Transaction Search ran (false when PayPal refuses it or PayPal isn't set up). */
   searched: boolean
+  /** A list stopped at its page cap before its end (logged, saying which): payments past it weren't compared. */
+  truncated: boolean
   errors: number
 }
 
@@ -42,8 +44,8 @@ const isPaidHere = (c: Checkout) => c.status === 'paid' || c.status === 'refund_
 export async function reconcile(p: Payments, ctx: RunActionCtx, days: number): Promise<ReconcileResult> {
   const now = Date.now()
   const since = now - Math.min(Math.max(days, 1), 31) * DAY
-  const out: ReconcileResult = { checked: 0, opened: 0, resolved: 0, refundsRecorded: 0, searched: false, errors: 0 }
-  const ours = await checkoutsSince(p, ctx, since)
+  const out: ReconcileResult = { checked: 0, opened: 0, resolved: 0, refundsRecorded: 0, searched: false, truncated: false, errors: 0 }
+  const ours = await checkoutsSince(p, ctx, since, out)
   const sync: Sync = async (processor, key, c, found, only) => {
     const r = await ctx.runMutation(p.component.issues.sync, { key, processor, checkoutId: c?.id, paymentRef: c?.paymentRef ?? undefined, found, only, now: Date.now() })
     out.opened += r.opened
@@ -62,16 +64,25 @@ export async function reconcile(p: Payments, ctx: RunActionCtx, days: number): P
   return out
 }
 
-async function checkoutsSince(p: Payments, ctx: RunActionCtx, since: number): Promise<Checkout[]> {
+const CHECKOUT_PAGES = 50
+
+async function checkoutsSince(p: Payments, ctx: RunActionCtx, since: number, out: ReconcileResult): Promise<Checkout[]> {
   const all: Checkout[] = []
   let cursor: string | null = null
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < CHECKOUT_PAGES; i++) {
     const res: { page: Checkout[]; isDone: boolean; continueCursor: string } = await ctx.runQuery(p.component.checkouts.createdSince, { since, paginationOpts: { numItems: 200, cursor } })
     all.push(...res.page)
-    if (res.isDone) break
+    if (res.isDone) return all.filter((c) => c.app === p.app)
     cursor = res.continueCursor
   }
+  stoppedShort(out, `the checkouts here (${CHECKOUT_PAGES} pages of 200)`)
   return all.filter((c) => c.app === p.app)
+}
+
+/** A list cut at its page cap: said in the result and the log, never taken as the whole. */
+function stoppedShort(out: ReconcileResult, what: string) {
+  out.truncated = true
+  console.warn(`payments: reconcile read ${what} and stopped after them; anything past that wasn’t compared. Use a shorter window (days).`)
 }
 
 type Sync = (processor: Processor, key: string, c: Checkout | null, found: Finding[], only?: Finding['kind'][]) => Promise<void>
@@ -252,6 +263,7 @@ async function paypalSearch(p: Payments, ctx: RunActionCtx, since: number, now: 
         await sync('paypal', t.transactionId, c, found, ['missing_here'])
       }
       if (page >= res.totalPages) break
+      if (page === MAX_PAGES) stoppedShort(out, `PayPal’s Transaction Search, which stopped after ${MAX_PAGES} pages`)
     }
     out.searched = true
     if (refusedAt !== null) await ctx.runMutation(p.component.settings.setSearchRefused, { at: null })

@@ -57,6 +57,15 @@ describe('paypalHistory', () => {
     expect(searches()).toHaveLength(6)
   })
 
+  test('a month with more pages than are read says the search stopped short; one that fits says it is whole', async () => {
+    const { search } = await admin()
+    pp.searchPageSize(1)
+    for (let i = 0; i < 21; i++) pp.addActivity({ at: NOW - 5 * DAY, email: 'bo@example.org', cents: 100 + i })
+    expect(await search('bo@example.org', NOW - 10 * DAY)).toMatchObject({ truncated: true })
+    pp.searchPageSize(500)
+    expect(await search('bo@example.org', NOW - 10 * DAY)).toMatchObject({ truncated: false, scanned: 21 })
+  })
+
   test('a range older than PayPal keeps is clamped to three years, and one in the future to now', async () => {
     const { search } = await admin()
     const found = await search('ann@example.org', NOW - 10 * 365 * DAY, NOW + 30 * DAY)

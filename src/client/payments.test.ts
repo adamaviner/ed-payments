@@ -1306,6 +1306,15 @@ describe('reconcile', () => {
     expect(kinds).toEqual(['missing_here'])
   })
 
+  test('PayPal: a Transaction Search with more pages than are read says the comparison stopped short', async () => {
+    const { t } = setup()
+    pp.enableSearch()
+    pp.searchPageSize(1)
+    for (let i = 0; i < 21; i++) pp.addActivity({ at: Date.now() - 60 * MIN, cents: 100 + i })
+    await t.action(internal.paymentsWorker.reconcile, {})
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/PayPal’s Transaction Search.*stopped after 20 pages/))
+  })
+
   test('PayPal with Transaction Search on: the order comparison’s issue stays open (the search only decides missing_here)', async () => {
     const { t, paypalCheckout } = setup()
     pp.enableSearch()
