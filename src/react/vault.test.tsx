@@ -13,6 +13,7 @@ let cardFields: CardFieldsOptions[]
 let buttons: ButtonsOptions[]
 let eligible: boolean
 let rendered: number
+let names: number
 /** What submit() does: by default what PayPal does, a setup token, then onApprove. */
 let submitImpl: ((o: CardFieldsOptions) => Promise<void>) | null
 let scripts: HTMLScriptElement[]
@@ -40,6 +41,7 @@ beforeEach(() => {
   buttons = []
   eligible = true
   rendered = 0
+  names = 0
   submitImpl = null
   const field = () => ({ render: () => Promise.resolve(void rendered++), close: () => Promise.resolve() })
   ;(window as unknown as Record<string, unknown>)[PAYPAL_VAULT_NAMESPACE] = {
@@ -48,7 +50,14 @@ beforeEach(() => {
       cardFields.push(o)
       return {
         isEligible: () => eligible,
-        NameField: field,
+        NameField: () => ({
+          ...field(),
+          render: () => {
+            names++
+            rendered++
+            return Promise.resolve()
+          },
+        }),
         NumberField: field,
         ExpiryField: field,
         CVVField: field,
@@ -105,6 +114,22 @@ test('card fields: the four fields render, and the button gets a setup token, ha
   expect(createSetupToken).toHaveBeenCalledTimes(1)
   expect(onSaved).toHaveBeenCalledWith('SETUP1')
   expect(screen.getByText('Only charged if you win.')).toBeTruthy()
+})
+
+test('card fields: with the payer’s name known, PayPal’s name field is left out (setupPaypalMethod puts the name on the setup token)', async () => {
+  const onSaved = vi.fn(() => Promise.resolve())
+  render(
+    <PaypalCardFields clientId="client-1" payer={{ name: 'Ada Lovelace', email: 'ada@example.org' }} createSetupToken={() => Promise.resolve('SETUP1')} onSaved={onSaved} submitLabel="Place bid" />,
+  )
+  await finishScript(paypalVaultSdkUrl('client-1'))
+  const button = await screen.findByRole('button', { name: 'Place bid' })
+  await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false))
+  expect(rendered).toBe(3)
+  expect(names).toBe(0)
+  await act(async () => {
+    fireEvent.click(button)
+  })
+  expect(onSaved).toHaveBeenCalledWith('SETUP1')
 })
 
 test('card fields: the app refusing a card is said in its words, PayPal refusing one in plain words, and it can be tried again', async () => {

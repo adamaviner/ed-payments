@@ -27,6 +27,7 @@ export async function reorder(p: Payments, ctx: RunActionCtx, c: Checkout): Prom
       cancelUrl: c.cancelUrl,
       onAppPage: true,
       requestId: `checkout-${c.id}-${Date.now().toString(36)}`,
+      payerName: c.payer.name,
     },
     c.scheduleId ? { paypalCustomerId } : undefined,
   )

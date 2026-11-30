@@ -13,26 +13,28 @@ vi.mock('convex/react', () => ({ useAction: () => capture }))
 let scripts: HTMLScriptElement[]
 let options: Options[]
 let submitImpl: ((o: Options) => Promise<void>) | null
+let rendered: string[]
 beforeEach(() => {
   forgetScripts()
   scripts = []
   options = []
   submitImpl = null
+  rendered = []
   capture.mockReset()
   vi.spyOn(document.head, 'appendChild').mockImplementation(<T extends Node>(node: T): T => {
     if (node instanceof HTMLScriptElement) scripts.push(node)
     return node
   })
-  const field = () => ({ render: () => Promise.resolve(), close: () => Promise.resolve() })
+  const field = (name: string) => () => ({ render: () => Promise.resolve(void rendered.push(name)), close: () => Promise.resolve() })
   ;(window as unknown as Record<string, unknown>)[PAYPAL_CARD_PAY_NAMESPACE] = {
     CardFields: (o: Options) => {
       options.push(o)
       return {
         isEligible: () => true,
-        NameField: field,
-        NumberField: field,
-        ExpiryField: field,
-        CVVField: field,
+        NameField: field('name'),
+        NumberField: field('number'),
+        ExpiryField: field('expiry'),
+        CVVField: field('cvv'),
         submit: async () => (submitImpl ? await submitImpl(o) : await o.onApprove({ orderID: await o.createOrder() })),
       }
     },
@@ -132,6 +134,38 @@ test('on-page: the card fields show with nothing started; the press starts the o
   await waitFor(() => expect(navigate).toHaveBeenCalledWith('https://app.example.org/donate/thanks?token=ORDER1'))
   expect(start).toHaveBeenCalledTimes(1)
   expect(capture).toHaveBeenCalledWith({ processor: 'paypal', token: 'ORDER1' })
+})
+
+test('on-page: with the payer’s name known, PayPal’s name field is left out (the server puts the name on the order) and the card still pays', async () => {
+  capture.mockResolvedValue({ status: 'paid' })
+  const navigate = vi.fn()
+  const payer = { name: 'Ada Lovelace', email: 'ada@example.org' }
+  render(<PaypalOnPagePayment clientId="client-1" payer={payer} start={() => Promise.resolve(paypalOnPage('ORDER1'))} completeReturn={completeReturn} submitLabel="Give $25" navigate={navigate} />)
+  await loaded('Give $25')
+  expect(rendered).toEqual(['number', 'expiry', 'cvv'])
+  expect(document.querySelectorAll('[style*="color-scheme"]')).toHaveLength(3)
+  fireEvent.click(screen.getByRole('button', { name: 'Give $25' }))
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith('https://app.example.org/donate/thanks?token=ORDER1'))
+})
+
+test('on-page: without a payer, or with an empty name, PayPal asks for the name on the card', async () => {
+  render(
+    <PaypalOnPagePayment
+      clientId="client-1"
+      payer={{ name: ' ', email: 'ada@example.org' }}
+      start={() => Promise.resolve(paypalOnPage('ORDER1'))}
+      completeReturn={completeReturn}
+      submitLabel="Give $25"
+    />,
+  )
+  await loaded('Give $25')
+  expect(rendered).toEqual(['name', 'number', 'expiry', 'cvv'])
+})
+
+test('a schedule’s first payment with the payer’s name known leaves PayPal’s name field out too', async () => {
+  render(<PaypalCardPayment payment={payment} payer={{ name: 'Ada Lovelace', email: 'ada@example.org' }} completeReturn={completeReturn} submitLabel="Give monthly" />)
+  await loaded()
+  expect(rendered).toEqual(['number', 'expiry', 'cvv'])
 })
 
 test('on-page: a decline is said; the next press starts again and pays the order that start returns', async () => {

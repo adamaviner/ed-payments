@@ -151,7 +151,7 @@ export async function startStripe(p: Payments, checkoutId: string, a: StartArgs<
 export async function createPaypalOrder(
   p: Payments,
   ctx: RunActionCtx,
-  o: { checkoutId: string; description: string; amountCents: number; method: Method; returnUrl: string; cancelUrl: string; onAppPage: boolean; requestId: string },
+  o: { checkoutId: string; description: string; amountCents: number; method: Method; returnUrl: string; cancelUrl: string; onAppPage: boolean; requestId: string; payerName?: string },
   save?: { paypalCustomerId?: string },
 ) {
   return await p.withPaypal(ctx, (call) =>
@@ -165,6 +165,7 @@ export async function createPaypalOrder(
         cancelUrl: o.cancelUrl,
         brandName: p.options.brandName,
         embedded: o.onAppPage,
+        payerName: o.method === 'card' ? o.payerName : undefined,
         ...(save ? { save: { kind: paypalKind(o.method), customerId: save.paypalCustomerId, description: o.description } } : {}),
       },
       o.requestId,
@@ -185,7 +186,7 @@ export async function startPaypal(p: Payments, ctx: RunActionCtx, checkoutId: st
   const order = await createPaypalOrder(
     p,
     ctx,
-    { checkoutId, description: a.description, amountCents: a.amountCents, method: a.method, returnUrl, cancelUrl, onAppPage, requestId: `checkout-${checkoutId}` },
+    { checkoutId, description: a.description, amountCents: a.amountCents, method: a.method, returnUrl, cancelUrl, onAppPage, requestId: `checkout-${checkoutId}`, payerName: a.payer.name },
     save,
   )
   const saves = save ? { method: a.method } : null

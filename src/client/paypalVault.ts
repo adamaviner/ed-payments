@@ -78,6 +78,7 @@ export async function setupPaypalMethod(
           returnUrl: site,
           cancelUrl: site,
           brandName: p.options.brandName,
+          payerName: a.payer.name,
           ...(a.recurring ? { usagePattern: RECURRING_USAGE_PATTERN } : {}),
         },
         `setup-${crypto.randomUUID()}`,

@@ -14,7 +14,7 @@ import { errorMessage } from './errors.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import type { CompleteReturnRef } from './types.js'
 import { PaypalButton, type ButtonWords, type PaypalButtonsSdk } from './paypalButtons.js'
-import { WRONG_PROCESSOR } from './stripe.js'
+import { WRONG_PROCESSOR, type Payer } from './stripe.js'
 import { Button, cn, ErrorNote } from './ui.js'
 
 export const PAYPAL_VAULT_NAMESPACE = 'paypalVault'
@@ -74,7 +74,7 @@ const FIELD_STYLE: PaypalFieldStyle = {
 const withFieldStyle = (style: PaypalFieldStyle): PaypalFieldStyle =>
   Object.fromEntries([...new Set([...Object.keys(FIELD_STYLE), ...Object.keys(style)])].map((k) => [k, { ...FIELD_STYLE[k], ...style[k] }]))
 
-/** The four boxes PayPal renders its fields into. */
+/** The boxes PayPal renders its fields into (no name box when the page knows the payer's name). */
 interface Boxes {
   name: RefObject<HTMLDivElement | null>
   cardNumber: RefObject<HTMLDivElement | null>
@@ -83,12 +83,18 @@ interface Boxes {
 }
 
 /**
+ * PayPal's Card Fields can't be filled in (their fields take only placeholder, style and inputEvents), so with the
+ * payer's name known the name field is left out, and the library's server puts the name on the order or setup token.
+ */
+const asksName = (payer: Payer | undefined) => !payer?.name.trim()
+
+/**
  * Makes PayPal's Card Fields with `make` (which loads the SDK and returns null if it has none) and
- * renders the four fields into the boxes; again, closing the old ones, whenever `inputs` change. Compared
+ * renders the fields into the boxes (the name field only when `askName`); again, closing the old ones, whenever `inputs` change. Compared
  * as JSON, so objects made fresh on every render don't render the fields again (which would clear
  * what the buyer typed); `make` gets them back from that JSON.
  */
-function useCardFields<K>(inputs: K, make: (inputs: K) => Promise<CardFieldsInstance | null>) {
+function useCardFields<K extends { askName: boolean }>(inputs: K, make: (inputs: K) => Promise<CardFieldsInstance | null>) {
   const key = JSON.stringify(inputs)
   const name = useRef<HTMLDivElement>(null)
   const number = useRef<HTMLDivElement>(null)
@@ -102,12 +108,13 @@ function useCardFields<K>(inputs: K, make: (inputs: K) => Promise<CardFieldsInst
   useEffect(() => {
     let live = true
     const rendered: Rendered[] = []
-    latestMake.current(JSON.parse(key) as K).then(
+    const made = JSON.parse(key) as K
+    latestMake.current(made).then(
       async (cf) => {
         if (!live) return
         if (!cf || !cf.isEligible()) return setLoad('failed')
         const parts: [Rendered, HTMLDivElement | null][] = [
-          [cf.NameField(), name.current],
+          ...(made.askName ? [[cf.NameField(), name.current] satisfies [Rendered, HTMLDivElement | null]] : []),
           [cf.NumberField(), number.current],
           [cf.ExpiryField(), expiry.current],
           [cf.CVVField(), cvv.current],
@@ -143,7 +150,7 @@ function useCardFields<K>(inputs: K, make: (inputs: K) => Promise<CardFieldsInst
 const FRAME_SCHEME = { colorScheme: 'light' } as const
 
 /** The card form around PayPal's fields: loading and failure notes, the four boxes, the note, the error and the button. */
-function CardForm(props: { boxes: Boxes; load: Load; note?: string; error: string | null; label: string; disabled: boolean; onSubmit: () => void; className?: string }) {
+function CardForm(props: { boxes: Boxes; askName: boolean; load: Load; note?: string; error: string | null; label: string; disabled: boolean; onSubmit: () => void; className?: string }) {
   const { load } = props
   const { name, cardNumber, expiry, cvv } = props.boxes
   const box = 'min-h-9 rounded-md border border-input'
@@ -152,7 +159,7 @@ function CardForm(props: { boxes: Boxes; load: Load; note?: string; error: strin
       {load !== 'ready' && load !== 'failed' && <p className="text-sm text-muted-foreground">Loading the card form…</p>}
       {load === 'failed' && <ErrorNote error="The card form didn’t load. Reload the page, or use another way to pay." />}
       <div className={cn('flex flex-col gap-2', load !== 'ready' && 'hidden')}>
-        <div ref={name} className={box} style={FRAME_SCHEME} />
+        {props.askName && <div ref={name} className={box} style={FRAME_SCHEME} />}
         <div ref={cardNumber} className={box} style={FRAME_SCHEME} />
         <div className="grid grid-cols-2 gap-2">
           <div ref={expiry} className={box} style={FRAME_SCHEME} />
@@ -185,6 +192,12 @@ export interface PaypalCardFieldsProps {
   /** Said under the fields, e.g. "You're only charged if you win." */
   note?: string
   /**
+   * The payer's name and email from the app's own form, the same payer as setupPaypalMethod's: with a name, PayPal's
+   * name field is left out (PayPal's fields can't be filled in) and the library puts the name on the setup token as the
+   * card's. Giving or taking it away renders the fields again.
+   */
+  payer?: Payer
+  /**
    * Colors and fonts inside PayPal's frames, merged over the defaults; pass the dark theme's colors when
    * the page is dark (e.g. `{ input: { color: '#fafafa', background: 'transparent' } }`). Changing it renders
    * the fields again, so what the buyer typed is cleared.
@@ -194,13 +207,14 @@ export interface PaypalCardFieldsProps {
 }
 
 /** PayPal's card fields (name, number, expiry, CVV) and one button that saves the card, then calls onSaved. */
-export function PaypalCardFields({ clientId, createSetupToken, onSaved, submitLabel, disabled, note, style, className }: PaypalCardFieldsProps) {
+export function PaypalCardFields({ clientId, createSetupToken, onSaved, submitLabel, disabled, note, payer, style, className }: PaypalCardFieldsProps) {
   // What the app's createSetupToken or onSaved threw (said as it is), in case PayPal reports it to onError instead of rejecting submit().
   const saveError = useRef<unknown>(null)
   const { busy, run } = useOneAtATime()
   const [error, setError] = useState<string | null>(null)
   const latest = useLatest({ createSetupToken, onSaved })
-  const { boxes, fields, load } = useCardFields({ clientId, style: withFieldStyle(style ?? {}) }, async ({ clientId, style }) => {
+  const askName = asksName(payer)
+  const { boxes, fields, load } = useCardFields({ clientId, style: withFieldStyle(style ?? {}), askName }, async ({ clientId, style }) => {
     await loadVaultSdk(clientId)
     return (
       vaultSdk()?.CardFields({
@@ -244,7 +258,19 @@ export function PaypalCardFields({ clientId, createSetupToken, onSaved, submitLa
       }
     })
 
-  return <CardForm boxes={boxes} load={load} note={note} error={error} label={busy ? 'Saving…' : submitLabel} disabled={!!disabled || busy} onSubmit={() => void submit()} className={className} />
+  return (
+    <CardForm
+      boxes={boxes}
+      askName={askName}
+      load={load}
+      note={note}
+      error={error}
+      label={busy ? 'Saving…' : submitLabel}
+      disabled={!!disabled || busy}
+      onSubmit={() => void submit()}
+      className={className}
+    />
+  )
 }
 
 export interface PaypalSaveButtonProps {
@@ -306,6 +332,8 @@ export interface PaypalCardPaymentProps {
   /** Said under the fields, e.g. "Charged on the 21st of every month until you cancel." */
   note?: string
   disabled?: boolean
+  /** The payer, the same as startScheduleCheckout's: with a name, PayPal's name field is left out and the library puts the name on the order. */
+  payer?: Payer
   /** Colors and fonts inside PayPal's frames, merged over the defaults, as for PaypalCardFields. */
   style?: PaypalFieldStyle
   className?: string
@@ -327,6 +355,7 @@ function useCardPayment(a: {
   completeReturn: CompleteReturnRef
   navigate?: (url: string) => void
   style?: PaypalFieldStyle
+  askName: boolean
   /** A capture that failed the checkout (PayPal's declined card, or one too late) is said and the payer stays, as the next press starts afresh (on-page only). */
   failedIsDecline?: boolean
 }) {
@@ -343,7 +372,7 @@ function useCardPayment(a: {
   const { busy, run } = useOneAtATime()
   const [error, setError] = useState<string | null>(null)
   const latest = useLatest({ capture, navigate: a.navigate, order: a.order })
-  const { boxes, fields, load } = useCardFields({ clientId: a.clientId, orderKey: a.orderKey, style: withFieldStyle(a.style ?? {}) }, async ({ clientId, style }) => {
+  const { boxes, fields, load } = useCardFields({ clientId: a.clientId, orderKey: a.orderKey, style: withFieldStyle(a.style ?? {}), askName: a.askName }, async ({ clientId, style }) => {
     await loadScript(paypalCardPaySdkUrl(clientId), PAYPAL_CARD_PAY_NAMESPACE, { 'data-namespace': PAYPAL_CARD_PAY_NAMESPACE })
     const sdk = (window as unknown as Record<string, CardPaySdk | undefined>)[PAYPAL_CARD_PAY_NAMESPACE]
     return (
@@ -410,10 +439,23 @@ function useCardPayment(a: {
  * decline (paid, an error, no answer) goes to the return page, which asks the server how it stands:
  * a capture whose answer was lost may well have taken the money, and a payer told it failed would pay again.
  */
-export function PaypalCardPayment({ payment, completeReturn, submitLabel, navigate, note, disabled, style, className }: PaypalCardPaymentProps) {
+export function PaypalCardPayment({ payment, completeReturn, submitLabel, navigate, note, disabled, payer, style, className }: PaypalCardPaymentProps) {
   const { orderId, clientId, returnUrl } = payment
-  const { boxes, load, error, busy, submit } = useCardPayment({ clientId, orderKey: orderId, order: () => Promise.resolve({ orderId, returnUrl }), completeReturn, navigate, style })
-  return <CardForm boxes={boxes} load={load} note={note} error={error} label={busy ? 'Paying…' : submitLabel} disabled={!!disabled || busy} onSubmit={() => void submit()} className={className} />
+  const askName = asksName(payer)
+  const { boxes, load, error, busy, submit } = useCardPayment({ clientId, orderKey: orderId, order: () => Promise.resolve({ orderId, returnUrl }), completeReturn, navigate, style, askName })
+  return (
+    <CardForm
+      boxes={boxes}
+      askName={askName}
+      load={load}
+      note={note}
+      error={error}
+      label={busy ? 'Paying…' : submitLabel}
+      disabled={!!disabled || busy}
+      onSubmit={() => void submit()}
+      className={className}
+    />
+  )
 }
 
 export interface PaypalOnPagePaymentProps {
@@ -433,6 +475,11 @@ export interface PaypalOnPagePaymentProps {
   navigate?: (url: string) => void
   note?: string
   disabled?: boolean
+  /**
+   * The payer's name and email from the app's own form, the same payer as start's: with a name, PayPal's name field is
+   * left out (PayPal's fields can't be filled in) and the library puts the name on the order, which PayPal puts on the card.
+   */
+  payer?: Payer
   /** Colors and fonts inside PayPal's frames (usePageTheme's paypal), merged over the defaults; a new one draws the fields again, clearing them. */
   style?: PaypalFieldStyle
   /** How PayPal's script and the fields are loading ('slow' or 'failed': offer the processor's own page, as OnPagePayment does). */
@@ -447,13 +494,26 @@ export interface PaypalOnPagePaymentProps {
  * or the checkout failed (PayPal answers a declined card with a COMPLETED order that takes no other card); either
  * way the next press calls start again.
  */
-export function PaypalOnPagePayment({ clientId, start, completeReturn, submitLabel, navigate, note, disabled, style, onLoad, className }: PaypalOnPagePaymentProps) {
+export function PaypalOnPagePayment({ clientId, start, completeReturn, submitLabel, navigate, note, disabled, payer, style, onLoad, className }: PaypalOnPagePaymentProps) {
   const order = async (): Promise<CardOrder> => {
     const onPage = await start()
     if (onPage.processor !== 'paypal' || onPage.clientId !== clientId) throw new Error(WRONG_PROCESSOR)
     return { orderId: onPage.orderId, returnUrl: onPage.returnUrl }
   }
-  const { boxes, load, error, busy, submit } = useCardPayment({ clientId, order, completeReturn, navigate, style, failedIsDecline: true })
+  const askName = asksName(payer)
+  const { boxes, load, error, busy, submit } = useCardPayment({ clientId, order, completeReturn, navigate, style, askName, failedIsDecline: true })
   useReportLoad(load, onLoad)
-  return <CardForm boxes={boxes} load={load} note={note} error={error} label={busy ? 'Paying…' : submitLabel} disabled={!!disabled || busy} onSubmit={() => void submit()} className={className} />
+  return (
+    <CardForm
+      boxes={boxes}
+      askName={askName}
+      load={load}
+      note={note}
+      error={error}
+      label={busy ? 'Paying…' : submitLabel}
+      disabled={!!disabled || busy}
+      onSubmit={() => void submit()}
+      className={className}
+    />
+  )
 }

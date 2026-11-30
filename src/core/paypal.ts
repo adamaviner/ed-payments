@@ -164,12 +164,20 @@ export interface OrderInput {
    * its payment_source, so only that kind of button can pay it.
    */
   save?: { kind: 'card' | 'paypal'; customerId?: string; description: string }
+  /**
+   * The payer's name from the app's form. Card Fields leave out their name field when the page knows it (PayPal's fields
+   * can't be filled in), so it goes on the order: the card's name on a saving card order, and `payer` on an order for the
+   * page's buttons, which PayPal puts on a card that comes without one (seen in the sandbox, 2026-11-30). A name typed
+   * into the field still wins. Not sent on an order paid on PayPal's own page; the library passes it for card orders only.
+   */
+  payerName?: string
 }
 
 /** The agreement a PayPal account saved for a schedule is made under: recurring, prepaid, the amount free to change. */
 export const RECURRING_USAGE_PATTERN = 'RECURRING_PREPAID'
 
 export function orderBody(i: OrderInput) {
+  const name = i.payerName?.trim().replace(/\s+/g, ' ') || undefined
   const unit = { custom_id: i.customId, description: i.description.slice(0, 127) || 'Payment', amount: { currency_code: 'USD', value: centsToDecimal(i.amountCents) } }
   if (i.save) {
     const experience = { return_url: i.returnUrl, cancel_url: i.cancelUrl, ...(i.brandName ? { brand_name: i.brandName.slice(0, 127) } : {}) }
@@ -180,6 +188,7 @@ export function orderBody(i: OrderInput) {
         purchase_units: [unit],
         payment_source: {
           card: {
+            ...(name ? { name: name.slice(0, 300) } : {}),
             attributes: { vault: { store_in_vault: 'ON_SUCCESS' }, verification: { method: 'SCA_WHEN_REQUIRED' }, ...customer },
             stored_credential: { payment_initiator: 'CUSTOMER', payment_type: 'RECURRING', usage: 'FIRST' },
             experience_context: experience,
@@ -212,6 +221,7 @@ export function orderBody(i: OrderInput) {
     return {
       intent: 'CAPTURE',
       purchase_units: [unit],
+      ...(name ? { payer: { name: payerNameParts(name) } } : {}),
       application_context: { shipping_preference: 'NO_SHIPPING', user_action: 'PAY_NOW', ...(i.brandName ? { brand_name: i.brandName.slice(0, 127) } : {}) },
     }
   }
@@ -230,6 +240,13 @@ export function orderBody(i: OrderInput) {
       },
     },
   }
+}
+
+/** PayPal's payer name: the last word the surname, the rest the given name; a one-word name is a given name only. */
+function payerNameParts(name: string): { given_name: string; surname?: string } {
+  const words = name.split(' ')
+  const surname = words.length > 1 ? words.pop() : undefined
+  return { given_name: words.join(' ').slice(0, 140), ...(surname ? { surname: surname.slice(0, 140) } : {}) }
 }
 
 /** Where to send the buyer: `payer-action` for orders with experience_context, `approve` for older ones. */
@@ -279,6 +296,8 @@ export interface SetupTokenInput {
   returnUrl: string
   cancelUrl: string
   brandName?: string
+  /** The payer's name, the card's when Card Fields leave out their name field (a name typed into it still wins); unused for a PayPal account. */
+  payerName?: string
   /** A PayPal account's agreement; default UNSCHEDULED_POSTPAID (charged when something is owed), RECURRING_USAGE_PATTERN for a schedule. */
   usagePattern?: string
 }
@@ -292,7 +311,8 @@ export interface SetupTokenInput {
 export function setupTokenBody(i: SetupTokenInput) {
   const experience = { return_url: i.returnUrl, cancel_url: i.cancelUrl, ...(i.brandName ? { brand_name: i.brandName.slice(0, 127) } : {}) }
   const customer = { ...(i.customerId ? { id: i.customerId } : {}), merchant_customer_id: i.merchantCustomerId.slice(0, 64) }
-  if (i.kind === 'card') return { customer, payment_source: { card: { verification_method: 'SCA_WHEN_REQUIRED', experience_context: experience } } }
+  const name = i.payerName?.trim().replace(/\s+/g, ' ')
+  if (i.kind === 'card') return { customer, payment_source: { card: { ...(name ? { name: name.slice(0, 300) } : {}), verification_method: 'SCA_WHEN_REQUIRED', experience_context: experience } } }
   return {
     customer,
     payment_source: {
