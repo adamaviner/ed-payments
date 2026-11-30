@@ -54,13 +54,18 @@ interface ElementOptions {
   paymentMethodOrder: string[]
   fields?: { billingDetails: { name: 'never'; email: 'never' } }
 }
+/** What the Payment Element starts with (https://docs.stripe.com/js/elements_object/create_payment_element): Link's email box reads the email. */
+interface DefaultValues {
+  billingDetails: { name: string; email: string }
+}
 interface PaymentElement {
   mount(el: HTMLElement): void
+  update(o: { defaultValues: DefaultValues }): void
   destroy(): void
   on(event: 'ready' | 'change' | 'loaderror', handler: (e: { error?: StripeError }) => void): void
 }
 interface Elements {
-  create(type: 'payment', o: ElementOptions): PaymentElement
+  create(type: 'payment', o: ElementOptions & { defaultValues?: DefaultValues }): PaymentElement
   submit(): Promise<{ error?: StripeError }>
   /** Since Stripe.js dahlia, a Promise settled once every element has the change. */
   update(o: { appearance?: StripeAppearance; amount?: number } | InPlace): void | Promise<unknown>
@@ -113,6 +118,14 @@ export function onPagePaymentElementsOptions(amountCents: number, o: { saveForLa
 /** Card first, then the bank account (SAVED_METHOD_TYPES is in that order). */
 const ELEMENT_OPTIONS: ElementOptions = { paymentMethodOrder: [...SAVED_METHOD_TYPES] }
 
+/** With the payer given by the app: Stripe's fields don't ask their name and email again. */
+const PAYER_FIELDS: ElementOptions = { ...ELEMENT_OPTIONS, fields: { billingDetails: { name: 'never', email: 'never' } } }
+
+const defaultValuesFor = (payer: Payer): DefaultValues => ({ billingDetails: { name: payer.name, email: payer.email } })
+
+/** The payer's name and email on the payment method at the confirm, as Stripe needs them once its fields don't ask (a bank account's name, say). */
+const billingFor = (payer: Payer | undefined) => (payer ? { payment_method_data: { billing_details: { name: payer.name, email: payer.email } } } : {})
+
 type Form = { stripe: StripeJs; elements: Elements }
 
 /**
@@ -138,6 +151,7 @@ function usePaymentElement({
   element = ELEMENT_OPTIONS,
   inPlace = false,
   hold = false,
+  payer,
 }: {
   publishableKey: string
   options: Omit<StripeElementsOptions, 'appearance'>
@@ -150,11 +164,14 @@ function usePaymentElement({
   inPlace?: boolean
   /** A press is under way: changes in place wait, so the form stays what the intent is made for. */
   hold?: boolean
+  /** The payer's name and email, filled in for Link and any field Stripe still shows; a new one is filled in in place. */
+  payer?: Payer
 }) {
   const box = useRef<HTMLDivElement>(null)
   const form = useRef<Form | null>(null)
   // Set as soon as they are made, so a new appearance reaches a form still loading.
   const elementsNow = useRef<Elements | null>(null)
+  const elementNow = useRef<PaymentElement | null>(null)
   const [load, setLoad] = useState<Load>('loading')
   useSlow(load, setLoad)
   // Strings, so objects made fresh on every render don't mount the element again.
@@ -166,13 +183,14 @@ function usePaymentElement({
   const changingKey = JSON.stringify(inPlace ? changing : null)
   const elementKey = JSON.stringify(element)
   const appearanceKey = JSON.stringify(appearance ?? {})
+  const defaultsKey = JSON.stringify(payer ? defaultValuesFor(payer) : null)
   const amountOk = amount === undefined || (Number.isInteger(amount) && amount > 0)
   const [lastAmount, setLastAmount] = useState(amount)
   if (amountOk && amount !== lastAmount) setLastAmount(amount)
   // Once there has been an amount, the form stays mounted through a moment without one (a field being retyped).
   const [mountable, setMountable] = useState(amountOk)
   if (amountOk && !mountable) setMountable(true)
-  const latest = useLatest({ appearanceKey, lastAmount, onChange, changing })
+  const latest = useLatest({ appearanceKey, defaultsKey, lastAmount, onChange, changing })
   // The settings a form was mounted with or last updated to, so the update effect leaves a new form alone.
   const shown = useRef<string | null>(null)
   const updating = useRef<Promise<unknown> | null>(null)
@@ -184,6 +202,15 @@ function usePaymentElement({
   useEffect(() => {
     if (amount !== undefined && amountOk) void elementsNow.current?.update({ amount })
   }, [amount, amountOk])
+
+  // The defaults a form was made with, so a new form isn't updated to what it already has.
+  const defaultsShown = useRef<string | null>(null)
+  useEffect(() => {
+    const element = elementNow.current
+    if (!element || defaultsKey === 'null' || defaultsShown.current === defaultsKey) return
+    defaultsShown.current = defaultsKey
+    element.update({ defaultValues: JSON.parse(defaultsKey) as DefaultValues })
+  }, [defaultsKey])
 
   useEffect(() => {
     const elements = elementsNow.current
@@ -214,7 +241,7 @@ function usePaymentElement({
       if (!make) return failed(new Error('Stripe.js loaded without Stripe.'))
       try {
         const stripe = make(publishableKey)
-        const { lastAmount: amountNow, appearanceKey: appearanceNow, changing: changingNow } = latest.current
+        const { lastAmount: amountNow, appearanceKey: appearanceNow, defaultsKey: defaultsNow, changing: changingNow } = latest.current
         const { setupFutureUsage: saveNow, ...typesNow } = changingNow
         const elements = stripe.elements({
           ...(JSON.parse(optionsKey) as { mount: StripeElementsOptions }).mount,
@@ -224,8 +251,11 @@ function usePaymentElement({
         })
         elementsNow.current = elements
         if (inPlace) shown.current = JSON.stringify(changingNow)
-        const made = elements.create('payment', JSON.parse(elementKey) as ElementOptions)
+        const defaults = JSON.parse(defaultsNow) as DefaultValues | null
+        const made = elements.create('payment', { ...(JSON.parse(elementKey) as ElementOptions), ...(defaults ? { defaultValues: defaults } : {}) })
+        defaultsShown.current = defaultsNow
         element = made
+        elementNow.current = made
         made.on('ready', () => {
           if (!live) return
           form.current = { stripe, elements }
@@ -242,6 +272,7 @@ function usePaymentElement({
       live = false
       form.current = null
       elementsNow.current = null
+      elementNow.current = null
       element?.destroy()
     }
   }, [publishableKey, optionsKey, elementKey, latest, mountable, inPlace])
@@ -292,6 +323,13 @@ export interface StripeSaveMethodProps {
   disabled?: boolean
   /** Said under the form, e.g. "You're only charged if you win." */
   note?: string
+  /**
+   * The payer's name and email from the app's own form (the same payer as setupPaymentMethod's): Stripe's fields don't
+   * ask for them again, Link's email box has the email, and they go on the method when it is saved. Without it Stripe
+   * asks for what a method needs (a bank account's name and email). Giving or taking it away makes the form again; a
+   * new name or email is filled in in place.
+   */
+  payer?: Payer
   /** Stripe's Appearance API; a new one restyles the form in place (e.g. the page switching to dark). */
   appearance?: StripeAppearance
   /**
@@ -303,20 +341,32 @@ export interface StripeSaveMethodProps {
 }
 
 /** Stripe's Payment Element (card or bank account) and one button that saves the method, then calls onSaved. */
-export function StripeSaveMethod({ publishableKey, methods = [], createSetupIntent, onSaved, submitLabel, disabled, note, appearance, returnUrl, className }: StripeSaveMethodProps) {
+export function StripeSaveMethod({ publishableKey, methods = [], createSetupIntent, onSaved, submitLabel, disabled, note, payer, appearance, returnUrl, className }: StripeSaveMethodProps) {
   const { busy, run } = useOneAtATime()
   const [error, setError] = useState<string | null>(null)
   // A method Stripe saved whose onSaved threw: used again rather than saving another, until the fields change.
   const saved = useRef<string | null>(null)
-  const { box, form, load } = usePaymentElement({ publishableKey, options: saveMethodElementsOptions(methods), appearance, onChange: () => (saved.current = null) })
-  const latest = useLatest({ createSetupIntent, onSaved })
+  const { box, form, load } = usePaymentElement({
+    publishableKey,
+    options: saveMethodElementsOptions(methods),
+    appearance,
+    onChange: () => (saved.current = null),
+    element: payer ? PAYER_FIELDS : ELEMENT_OPTIONS,
+    payer,
+  })
+  const latest = useLatest({ createSetupIntent, onSaved, payer })
 
   /** Checks the fields, then the SetupIntent, then Stripe confirms it (a bank login or 3-D Secure if needed). */
   const saveMethod = async ({ stripe, elements }: Form) => {
     const checked = await elements.submit()
     if (checked.error) refused(checked.error, 'Check the payment details.')
     const clientSecret = await latest.current.createSetupIntent()
-    const { error: stripeError, setupIntent } = await stripe.confirmSetup({ elements, clientSecret, redirect: 'if_required', confirmParams: { return_url: returnTo(returnUrl) } })
+    const { error: stripeError, setupIntent } = await stripe.confirmSetup({
+      elements,
+      clientSecret,
+      redirect: 'if_required',
+      confirmParams: { return_url: returnTo(returnUrl), ...billingFor(latest.current.payer) },
+    })
     if (stripeError) refused(stripeError, 'Stripe couldn’t save it. Check the details and try again.')
     return methodIdOf(setupIntent) ?? refused(undefined, 'Stripe didn’t save the payment method. Please try again.')
   }
@@ -368,6 +418,8 @@ export interface StripeRetryPaymentProps {
   submitLabel: string
   disabled?: boolean
   note?: string
+  /** The payer's name and email, as for StripeSaveMethod: not asked again, Link's email filled in, put on the method that pays. */
+  payer?: Payer
   /** Stripe's Appearance API; a new one restyles the form in place. */
   appearance?: StripeAppearance
   /**
@@ -382,15 +434,15 @@ export interface StripeRetryPaymentProps {
 }
 
 /** Stripe's Payment Element and one button that pays a declined charge on the page (payments.retryOnSession). */
-export function StripeRetryPayment({ publishableKey, amountCents, createPayment, onPaid, submitLabel, disabled, note, appearance, returnUrl, onLoad, className }: StripeRetryPaymentProps) {
+export function StripeRetryPayment({ publishableKey, amountCents, createPayment, onPaid, submitLabel, disabled, note, payer, appearance, returnUrl, onLoad, className }: StripeRetryPaymentProps) {
   const { busy, run } = useOneAtATime()
   // A ref as well as state: a second press in the same tick must not pay again.
   const paidRef = useRef(false)
   const [paid, setPaid] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const { box, form, load } = usePaymentElement({ publishableKey, options: retryPaymentElementsOptions(amountCents), appearance })
+  const { box, form, load } = usePaymentElement({ publishableKey, options: retryPaymentElementsOptions(amountCents), appearance, element: payer ? PAYER_FIELDS : ELEMENT_OPTIONS, payer })
   useReportLoad(load, onLoad)
-  const latest = useLatest({ createPayment, onPaid })
+  const latest = useLatest({ createPayment, onPaid, payer })
 
   const settle = (pi: PaymentIntent | undefined) => {
     const outcome = outcomeOf(pi) ?? refused(undefined, 'The payment didn’t go through. Please try again.')
@@ -403,7 +455,12 @@ export function StripeRetryPayment({ publishableKey, amountCents, createPayment,
     const checked = await elements.submit()
     if (checked.error) refused(checked.error, 'Check the payment details.')
     const clientSecret = await latest.current.createPayment()
-    const { error: stripeError, paymentIntent } = await stripe.confirmPayment({ elements, clientSecret, redirect: 'if_required', confirmParams: { return_url: returnTo(returnUrl) } })
+    const { error: stripeError, paymentIntent } = await stripe.confirmPayment({
+      elements,
+      clientSecret,
+      redirect: 'if_required',
+      confirmParams: { return_url: returnTo(returnUrl), ...billingFor(latest.current.payer) },
+    })
     if (stripeError) refused(stripeError, 'The payment didn’t go through. Please try again.')
     settle(paymentIntent)
   }
@@ -463,8 +520,9 @@ export interface StripeOnPagePaymentProps {
    */
   saveForLater?: boolean
   /**
-   * The payer's name and email from the app's own form: Stripe's fields don't ask for them again, and they go on the
-   * payment method when it is confirmed. Without it Stripe asks for what a method needs (a bank account's name and email).
+   * The payer's name and email from the app's own form: Stripe's fields don't ask for them again, Link's email box has the
+   * email, and they go on the payment method when it is confirmed. Without it Stripe asks for what a method needs (a bank
+   * account's name and email). A new name or email is filled in in place.
    */
   payer?: Payer
   /**
@@ -492,8 +550,6 @@ export interface StripeOnPagePaymentProps {
 
 /** Said when the app's start made the payment for the other processor's fields (the app's choice changed under the form). */
 export const WRONG_PROCESSOR = 'This payment can’t be paid here. Reload the page and try again.'
-
-const PAYER_FIELDS: ElementOptions = { ...ELEMENT_OPTIONS, fields: { billingDetails: { name: 'never', email: 'never' } } }
 
 /**
  * Stripe's Payment Element for a new payment on the app's own page, with one button. Nothing is made at Stripe until
@@ -524,6 +580,7 @@ export function StripeOnPagePayment({
     options: onPagePaymentElementsOptions(amountCents, { saveForLater, methods }),
     appearance,
     element: payer ? PAYER_FIELDS : ELEMENT_OPTIONS,
+    payer,
     inPlace: true,
     hold: busy,
   })
@@ -536,12 +593,11 @@ export function StripeOnPagePayment({
     if (checked.error) refused(checked.error, 'Check the payment details.')
     const onPage = await latest.current.start()
     if (onPage.processor !== 'stripe') throw new Error(WRONG_PROCESSOR)
-    const { payer: billing } = latest.current
     const { error: stripeError, paymentIntent } = await stripe.confirmPayment({
       elements,
       clientSecret: onPage.clientSecret,
       redirect: 'if_required',
-      confirmParams: { return_url: onPage.returnUrl, ...(billing ? { payment_method_data: { billing_details: { name: billing.name, email: billing.email } } } : {}) },
+      confirmParams: { return_url: onPage.returnUrl, ...billingFor(latest.current.payer) },
     })
     if (stripeError) refused(stripeError, 'The payment didn’t go through. Please try again.')
     if (!outcomeOf(paymentIntent)) refused(undefined, 'The payment didn’t go through. Please try again.')
