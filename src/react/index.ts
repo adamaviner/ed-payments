@@ -16,7 +16,9 @@ export {
   type OnPagePaymentClassNames,
   type OnPagePaymentProps,
   type OnPagePaymentTab,
+  type OnPageQuote,
   type OnPageStartArgs,
+  type QuotedWords,
   type RetryOnPagePaymentProps,
   type RetryStarted,
 } from './onPagePayment.js'
