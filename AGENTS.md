@@ -57,9 +57,9 @@ The README has the API and the "Adopt in 5 steps" set-up.
     card-field swap or `replaces` ref beside it. For a part of it only, `<StripeOnPagePayment>` / `<PaypalOnPagePayment>`
     whose `start` calls your action around `startOnPage(ctx, { ..., replaces, shown, schedule? })` at the press (pass the
     `checkoutId` your last press got as `replaces`; never start when the form opens). Word a tab's button (and hint) from its
-    quote, `submitLabel: ({ totalCents }) => …`, the total the press sends as `shown`, not from a sum of your own. Throw a
-    `ConvexError` for a refusal the payer should read (in `start`, `onSaved`, a setup token): the components show only a
-    `ConvexError`'s words, anything else as their own sentence. Keep one `ref` for the whole
+    quote, `submitLabel: ({ totalCents }) => …`, the total the press sends as `shown`, not from a sum of your own. Refuse with
+    `refuse(message, data?)` from `@earthdance/payments` (in `start`, `onSaved`, a setup token): it throws the `ConvexError`
+    the components show the words of; any other error shows as their own sentence. Keep one `ref` for the whole
     attempt (one-off or monthly, any amount or method): don't make a new ref per change, don't keep your own
     replaced-press or dead-start handling, and record the amount, method and frequency from the callbacks, as the
     library pays only the first payment of a chain of presses and owes the rest back. Price with `payments.quote`. Or `start(ctx, { ..., ui: 'embedded' })`, then `<PaypalButtons>` or

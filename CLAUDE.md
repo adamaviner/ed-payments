@@ -68,6 +68,7 @@ the v0.2 plan ("own all payment paths, bids included").
 ## Errors
 
 - Payer-facing components show only ConvexError data (`payerMessage`); anything else is the component's fallback sentence, the error to `console.warn`. `adminMessage` (wire text parsed) is for admin pages only.
+- A host refuses a payer with `refuse(message, data?)` (`src/client/util.ts`, exported): the ConvexError those components show.
 - Server side: `serverErrorText` (`src/client/util.ts`, exported; `errorText` is its deprecated alias) for lastError, issues and logs; the component's `hostCallbackError` (`src/component/lib.ts`) for a host callback's throw.
 
 ## Releasing

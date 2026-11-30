@@ -1,4 +1,4 @@
-import { ConvexError } from 'convex/values'
+import { ConvexError, type Value } from 'convex/values'
 import { dollars } from '../core/money.js'
 import type { Payer, Processor } from '../core/types.js'
 
@@ -32,6 +32,16 @@ export function refuseChangedQuote(a: { amountCents: number; processor: Processo
         ? `the total is now ${dollars(a.amountCents)}, not the ${dollars(s.totalCents)} shown`
         : null
   if (changed) throw new ConvexError({ code: 'quote_changed', message: `The price changed: ${changed}. Reload the page to see it, then pay again.` })
+}
+
+/**
+ * Refuses with a sentence the payer reads: the payment components show only a ConvexError's words (its string, or its
+ * data's `message`), anything else as their own fallback sentence. `data` (e.g. { code: 'sold_out' }) goes beside the
+ * message for the app's own page to act on. Use it in `start`, `onSaved`, a setup token's action, anywhere a payer's
+ * press reaches the server.
+ */
+export function refuse(message: string, data?: Record<string, Value>): never {
+  throw new ConvexError(data ? { ...data, message } : message)
 }
 
 /**

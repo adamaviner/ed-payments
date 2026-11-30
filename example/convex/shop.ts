@@ -1,8 +1,8 @@
 // A small shop: an item bought through Stripe Checkout or PayPal, and a bid charged later with a saved
 // card. The app prices on the server, keeps its own records (orders, bids) and is told what happened
 // through the callbacks below, each run inside the transaction that records the payment.
-import { paidReturns, type PaidResult, type StartedEmbedded } from '@earthdance/payments'
-import { ConvexError, v } from 'convex/values'
+import { paidReturns, refuse, type PaidResult, type StartedEmbedded } from '@earthdance/payments'
+import { v } from 'convex/values'
 import { internal } from './_generated/api.js'
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx } from './_generated/server.js'
 import { payments } from './payments.js'
@@ -64,7 +64,7 @@ export const buyHere = action({
 
 async function signedIn(ctx: { auth: { getUserIdentity(): Promise<{ subject: string; email?: string } | null> } }) {
   const me = await ctx.auth.getUserIdentity()
-  if (!me) throw new ConvexError('Sign in to bid.')
+  if (!me) refuse('Sign in to bid.')
   return me
 }
 
@@ -143,7 +143,7 @@ export const placeBid = action({
 export const recordBid = internalMutation({
   args: { userId: v.string(), itemId: v.string(), amountCents: v.number(), paymentMethodId: v.string() },
   handler: async (ctx, a) => {
-    if (!Number.isInteger(a.amountCents) || a.amountCents < 100) throw new ConvexError('Bid at least a dollar.')
+    if (!Number.isInteger(a.amountCents) || a.amountCents < 100) refuse('Bid at least a dollar.')
     await ctx.db.insert('bids', { ...a, status: 'placed' })
   },
 })
@@ -196,7 +196,7 @@ export const retryableCheckout = internalQuery({
   args: { bidId: v.id('bids'), userId: v.string() },
   handler: async (ctx, { bidId, userId }): Promise<string> => {
     const bid = await ctx.db.get(bidId)
-    if (!bid || bid.userId !== userId || bid.status !== 'payment_failed' || !bid.checkoutId) throw new ConvexError('This bid isn’t waiting for your payment.')
+    if (!bid || bid.userId !== userId || bid.status !== 'payment_failed' || !bid.checkoutId) refuse('This bid isn’t waiting for your payment.')
     return bid.checkoutId
   },
 })
@@ -283,7 +283,7 @@ export const becomeAdmin = mutation({
   args: { name: v.string() },
   handler: async (ctx, { name }) => {
     const me = await ctx.auth.getUserIdentity()
-    if (!me || process.env.EXAMPLE_ALLOW_SELF_ADMIN !== 'true') throw new ConvexError('Not allowed.')
+    if (!me || process.env.EXAMPLE_ALLOW_SELF_ADMIN !== 'true') refuse('Not allowed.')
     await ctx.db.insert('admins', { tokenIdentifier: me.tokenIdentifier, name })
   },
 })

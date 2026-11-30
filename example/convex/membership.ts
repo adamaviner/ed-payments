@@ -1,8 +1,8 @@
 // A monthly membership: a schedule the library charges every month. The first payment, on the app's
 // page, also saves the card, bank account or PayPal account (startScheduleCheckout); the processor for
 // a new card is the cheaper one for the monthly amount, which is the app's choice to make.
-import { onPageStartArgs, type StartedEmbedded, type StartedOnPage, type StartedRedirect } from '@earthdance/payments'
-import { ConvexError, v } from 'convex/values'
+import { onPageStartArgs, refuse, type StartedEmbedded, type StartedOnPage, type StartedRedirect } from '@earthdance/payments'
+import { v } from 'convex/values'
 import { internalMutation, mutation, action } from './_generated/server.js'
 import { payments } from './payments.js'
 
@@ -13,7 +13,7 @@ export const start = action({
   args: { email: v.string(), how: v.union(v.literal('card'), v.literal('bank'), v.literal('paypal')) },
   handler: async (ctx, { email, how }): Promise<(StartedEmbedded | StartedRedirect) & { scheduleId: string }> => {
     const me = await ctx.auth.getUserIdentity()
-    if (!me) throw new ConvexError('Sign in to join.')
+    if (!me) refuse('Sign in to join.')
     const card = payments.cardProcessorFor(MONTHLY_CENTS).processor
     const [processor, method] = how === 'bank' ? (['stripe', 'ach'] as const) : how === 'paypal' ? (['paypal', 'paypal'] as const) : ([card, 'card'] as const)
     const started = await payments.startScheduleCheckout(ctx, {
@@ -29,7 +29,7 @@ export const start = action({
       returnPath: '/membership/thanks',
       cancelPath: '/membership',
     })
-    if ('onPage' in started) throw new ConvexError('The payment couldn’t be started here.')
+    if ('onPage' in started) refuse('The payment couldn’t be started here.')
     return started
   },
 })
@@ -43,7 +43,7 @@ export const startOnPage = action({
   args: { name: v.string(), email: v.string(), ...onPageStartArgs },
   handler: async (ctx, { name, email, method, processor, totalCents, replaces }): Promise<StartedOnPage & { scheduleId?: string }> => {
     const me = await ctx.auth.getUserIdentity()
-    if (!me) throw new ConvexError('Sign in to join.')
+    if (!me) refuse('Sign in to join.')
     const quoted = payments.quote({ amountCents: MONTHLY_CENTS, method, coverFee: false })
     return await payments.startOnPage(ctx, {
       schedule: { owner: { type: 'user', id: me.subject } },
@@ -71,7 +71,7 @@ export const startRedirect = action({
   args: { email: v.string(), ...onPageStartArgs },
   handler: async (ctx, { email, method, processor, totalCents, replaces }): Promise<StartedRedirect & { scheduleId: string }> => {
     const me = await ctx.auth.getUserIdentity()
-    if (!me) throw new ConvexError('Sign in to join.')
+    if (!me) refuse('Sign in to join.')
     const quoted = payments.quote({ amountCents: MONTHLY_CENTS, method, coverFee: false })
     const started = await payments.startScheduleCheckout(ctx, {
       owner: { type: 'user', id: me.subject },
@@ -89,7 +89,7 @@ export const startRedirect = action({
       returnPath: '/membership/thanks',
       cancelPath: '/membership',
     })
-    if (!('redirectUrl' in started)) throw new ConvexError('The payment couldn’t be started.')
+    if (!('redirectUrl' in started)) refuse('The payment couldn’t be started.')
     return started
   },
 })
@@ -100,7 +100,7 @@ export const cancel = mutation({
   handler: async (ctx, { scheduleId }) => {
     const me = await ctx.auth.getUserIdentity()
     const s = await payments.getSchedule(ctx, scheduleId)
-    if (!me || !s || s.owner.id !== me.subject) throw new ConvexError('Not your membership.')
+    if (!me || !s || s.owner.id !== me.subject) refuse('Not your membership.')
     await payments.cancelSchedule(ctx, { scheduleId, reason: 'Cancelled by the member', by: me.subject })
   },
 })

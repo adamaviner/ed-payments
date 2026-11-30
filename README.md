@@ -952,6 +952,9 @@ the webhooks registered on the live deployment:
 
 ### Unreleased
 
+- **`refuse(message, data?)`** (from `@earthdance/payments`) throws a refusal the payment components show the payer:
+  a `ConvexError` with the sentence (and `data`, such as `{ code }`, beside it as `message`). Use it in `start`,
+  `onSaved` and setup-token actions instead of building the `ConvexError` yourself.
 - **Reconcile and bank payments:** a Stripe bank payment that failed no longer reads as processing on both sides (a
   complete, unpaid session's PaymentIntent is read): processing here but failed at Stripe, or failed here but on its way
   there, is `status_differs`. The same for a PayPal capture that is PENDING on one side and declined on the other.
