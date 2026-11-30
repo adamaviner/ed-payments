@@ -19,6 +19,9 @@ const checkout: CheckoutSummary = {
   amountCents: 10000,
   paidCents: 10000,
   refundedCents: 1000,
+  declineCode: null,
+  lastError: null,
+  settledAt: Date.UTC(2026, 10, 14, 15),
   context: { itemId: 'i1' },
   createdAt: Date.UTC(2026, 10, 14, 15),
 }
@@ -75,20 +78,30 @@ let level: 'admin' | 'request' | null = 'admin'
 let skipApproval = false
 /** What the page's openRefunds query answers. */
 let openRefunds: OpenRefund[] = [openRefund]
+/** What the page's payments query answers for each status. */
+let listed: Record<string, CheckoutSummary[]> = {}
+/** What the page's openCount query answers. */
+let openCount = 0
 
 vi.mock('convex/react', () => ({
-  useQuery: (fn: string) => (fn === 'openRefunds' ? openRefunds : fn === 'access' ? level && { level, name: 'Bo', skipApproval } : undefined),
-  usePaginatedQuery: (fn: string) => ({ results: fn === 'refundable' ? [checkout] : [issue], status: 'Exhausted', loadMore: () => {} }),
+  useQuery: (fn: string) => (fn === 'openRefunds' ? openRefunds : fn === 'openCount' ? openCount : fn === 'access' ? level && { level, name: 'Bo', skipApproval } : undefined),
+  usePaginatedQuery: (fn: string, args: { status?: string }) => ({
+    results: fn === 'issues' ? [issue] : fn === 'byStatus' ? (listed[args.status ?? ''] ?? []) : [],
+    status: 'Exhausted',
+    loadMore: () => {},
+  }),
   useMutation: (fn: Name) => calls[fn],
   useAction: (fn: Name) => calls[fn],
 }))
 
-const api = Object.fromEntries(['access', 'openRefunds', 'refundable', 'issues', ...Object.keys(calls)].map((k) => [k, k])) as unknown as PaymentsAdminApi
+const api = Object.fromEntries(['access', 'openRefunds', 'openCount', 'byStatus', 'issues', ...Object.keys(calls)].map((k) => [k, k])) as unknown as PaymentsAdminApi
 
 beforeEach(() => {
   level = 'admin'
   skipApproval = false
   openRefunds = [openRefund]
+  listed = { paid: [checkout] }
+  openCount = 0
   for (const fn of Object.values(calls)) fn.mockClear()
 })
 afterEach(cleanup)
@@ -106,8 +119,13 @@ function amountError(row: HTMLElement): string {
   return (id && document.getElementById(id)?.textContent) || ''
 }
 
-/** The row of the "Refund a payment" list. */
-const refundRow = () => rowOf(screen.getByLabelText('Amount ($)'))
+const showTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }))
+
+/** The row of the Paid tab, opening the tab when another is shown. */
+function refundRow(): HTMLElement {
+  if (!screen.queryByLabelText('Amount ($)')) showTab('Paid')
+  return rowOf(screen.getByLabelText('Amount ($)'))
+}
 
 test('what is left counts the open refund; more than that is refused in place', () => {
   skipApproval = true
@@ -129,6 +147,7 @@ test('a payment whose open refunds hold all that is left offers no refund', () =
   openRefunds = [{ ...openRefund, amountCents: 9000 }]
   skipApproval = true
   render(<PaymentsAdminPage api={api} auth={{ token: 't' }} />)
+  showTab('Paid')
   const row = rowOf(screen.getByText('the rest is in Refunds to do'))
   expect(within(row).queryByText(/left$/)).toBeNull()
   expect(within(row).queryByLabelText('Amount ($)')).toBeNull()
@@ -349,4 +368,38 @@ test('the server’s skipApproval decides, so the page never offers a step the s
   render(<PaymentsAdminPage api={api} />)
   expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Refund via Stripe' })).toBeNull()
+})
+
+test('the page opens on what needs doing, with its count, and each tab lists its payments', () => {
+  openCount = 2
+  listed = { paid: [checkout], failed: [{ ...checkout, id: 'c3', status: 'failed', paidCents: null, refundedCents: 0, lastError: 'Your card was declined.', declineCode: 'card_declined' }] }
+  render(<PaymentsAdminPage api={api} />)
+  expect(screen.getByRole('tab', { name: 'To do 2', selected: true })).toBeTruthy()
+  expect(screen.getByText('Refunds to do')).toBeTruthy()
+  expect(screen.queryByLabelText('Amount ($)')).toBeNull()
+  showTab('Failed')
+  const row = rowOf(screen.getByText('Your card was declined.'))
+  expect(within(row).getByText('card_declined')).toBeTruthy()
+  expect(within(row).queryByLabelText('Amount ($)')).toBeNull()
+  showTab('On the way')
+  expect(screen.getByText('No payments on the way.')).toBeTruthy()
+})
+
+test('a payment refunded in full says so and offers no refund', () => {
+  openRefunds = []
+  listed = { paid: [{ ...checkout, refundedCents: 10000 }] }
+  render(<PaymentsAdminPage api={api} />)
+  showTab('Paid')
+  const row = rowOf(screen.getByText('refunded in full'))
+  expect(within(row).queryByText(/left$|Refunds to do/)).toBeNull()
+  expect(within(row).queryByLabelText('Amount ($)')).toBeNull()
+})
+
+test('an app that keeps the tab shows the one it gives and hears the one picked', () => {
+  const onTabChange = vi.fn()
+  listed = { abandoned: [{ ...checkout, id: 'c4', status: 'abandoned', paidCents: null, refundedCents: 0, description: 'Left at checkout' }] }
+  render(<PaymentsAdminPage api={api} tab="abandoned" onTabChange={onTabChange} />)
+  expect(screen.getByText('Left at checkout')).toBeTruthy()
+  showTab('Paid')
+  expect(onTabChange).toHaveBeenCalledWith('paid')
 })

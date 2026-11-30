@@ -6,6 +6,7 @@ export const {
   access,
   openRefunds,
   refundable,
+  byStatus,
   issues,
   openCount,
   checkout,

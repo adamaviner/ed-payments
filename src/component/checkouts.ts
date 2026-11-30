@@ -573,6 +573,20 @@ export const list = query({
   },
 })
 
+/** Checkouts in one status, newest first, a page at a time (the admin page's tabs). */
+export const byStatus = query({
+  args: { status: checkoutStatus, paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(checkoutView),
+  handler: async (ctx, { status, paginationOpts }) => {
+    const page = await ctx.db
+      .query('checkouts')
+      .withIndex('by_status_createdAt', (q) => q.eq('status', status))
+      .order('desc')
+      .paginate(paginationOpts)
+    return { ...page, page: page.page.map(view) }
+  },
+})
+
 /**
  * Paid checkouts with something left to refund, newest first, a page at a time (for a refund screen).
  * With `ref`, only that thing's. Fully refunded rows are left out of each page, so a page may be short.

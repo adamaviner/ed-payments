@@ -11,7 +11,7 @@ disputes and reconciliation. An app prices things, keeps its own records and dec
 means for them, in callbacks. It never calls Stripe or PayPal itself. The rules an app (and a
 coding agent working in it) follows are in [`AGENTS.md`](AGENTS.md), shipped in the package.
 
-**Status:** v0.12.1: payments in USD, one-off and monthly (schedules): hosted, embedded and on-page checkouts (Stripe Checkout or Payment Element, PayPal), saved
+**Status:** v0.13.0: payments in USD, one-off and monthly (schedules): hosted, embedded and on-page checkouts (Stripe Checkout or Payment Element, PayPal), saved
 methods charged off-session (Stripe cards and bank accounts, PayPal-vaulted cards and PayPal accounts), on-session retries. Not here: subscriptions, order models, emails.
 The plans it was built from are ed-schedule's `payments_library_plan.md` (v0.1) and the v0.2 plan
 ("own all payment paths, bids included").
@@ -20,7 +20,7 @@ The plans it was built from are ed-schedule's `payments_library_plan.md` (v0.1) 
 
 The example app (`example/convex`) is a complete host; these are its files.
 
-**1. Install and mount.** `npm install github:adamaviner/ed-payments#v0.12.1` (pnpm: `pnpm add ...`).
+**1. Install and mount.** `npm install github:adamaviner/ed-payments#v0.13.0` (pnpm: `pnpm add ...`).
 
 ```ts
 // convex/convex.config.ts
@@ -79,8 +79,23 @@ payments.registerRoutes(http) // /stripe/webhook, /paypal/webhook; refuses a liv
 // convex/crons.ts
 payments.registerCrons(crons) // sweep every 10 minutes; reconcile, issues digest, cleanup nightly; schedules hourly (with the schedule callbacks)
 // convex/paymentsAdmin.ts (Convex registers only top-level exports, so they are named)
-export const { access, openRefunds, refundable, issues, openCount, checkout, requestRefund, approveRefund, sendRefund, markRefundedManually, dismissRefund, resolveIssue, retryCharge, giveUpCharge } =
-  payments.adminApi({ skipApproval: true })
+export const {
+  access,
+  openRefunds,
+  refundable,
+  byStatus,
+  issues,
+  openCount,
+  checkout,
+  requestRefund,
+  approveRefund,
+  sendRefund,
+  markRefundedManually,
+  dismissRefund,
+  resolveIssue,
+  retryCharge,
+  giveUpCharge,
+} = payments.adminApi({ skipApproval: true })
 // optional: export paypalHistory too, for an admin page searching PayPal by email (see API)
 ```
 
@@ -406,9 +421,11 @@ const result = useCheckoutReturn(api.payments.completeReturn, back ?? { processo
 if (result.state === 'checking') return <p>Confirming your payment…</p>
 ```
 
-**The admin page: `<PaymentsAdminPage>`.** Three parts: refunds to do (approve, send, mark refunded
-elsewhere, don't refund), paid payments to refund in full or in part, and open issues (mark resolved;
-for a charge with an unknown outcome, try again or give up). Amounts are typed in dollars and checked
+**The admin page: `<PaymentsAdminPage>`.** Tabs: To do (refunds to do: approve, send, mark refunded
+elsewhere, don't refund; and open issues: mark resolved, or for a charge with an unknown outcome try again or give up;
+its count is `openCount`), Paid (every paid payment, to refund in full or in part), Failed (with the processor's reason),
+On the way (bank payments) and Abandoned, each from `byStatus`. The page keeps its own tab; pass `tab` and
+`onTabChange` to keep it in the app's URL. Amounts are typed in dollars and checked
 against what is left (paid, less refunded, less open refunds, failed ones included until sent again or
 dismissed) before the server checks again; a refund recorded but not sent clears its form and waits in
 refunds to do;

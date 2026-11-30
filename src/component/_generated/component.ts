@@ -310,6 +310,79 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         }>,
         Name
       >;
+      byStatus: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+          status:
+            | "created"
+            | "pending"
+            | "processing"
+            | "paid"
+            | "failed"
+            | "abandoned"
+            | "refund_needed";
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            amountCents: number;
+            app: string;
+            cancelUrl: string;
+            chargeAttempts: number;
+            chargeKey: string | null;
+            context: any;
+            createdAt: number;
+            declineCode: string | null;
+            declineKind: "hard" | "soft" | "insufficient_funds" | null;
+            description: string;
+            disputed: boolean;
+            expiresAt: number;
+            id: string;
+            kind: "hosted" | "offSession" | "onSession" | "onPage";
+            lastError: string | null;
+            lastTriedAt: number | null;
+            method: "card" | "ach" | "paypal";
+            paidCents: number | null;
+            payer: { email: string; name?: string };
+            paymentMethodId: string | null;
+            paymentRef: string | null;
+            paypalDeclinedAt: number | null;
+            processor: "stripe" | "paypal";
+            processorCheckoutId: string | null;
+            processorFeeCents: number | null;
+            purpose: string;
+            ref: { id: string; type: string };
+            refundedCents: number;
+            retryOf: string | null;
+            returnUrl: string;
+            scheduleId: string | null;
+            schedulePeriod: string | null;
+            settledAt: number | null;
+            status:
+              | "created"
+              | "pending"
+              | "processing"
+              | "paid"
+              | "failed"
+              | "abandoned"
+              | "refund_needed";
+            stripeCustomerId: string | null;
+          }>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        },
+        Name
+      >;
       cancel: FunctionReference<
         "mutation",
         "internal",
