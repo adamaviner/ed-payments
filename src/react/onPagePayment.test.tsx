@@ -7,13 +7,15 @@ import { DEFAULT_FEE_RATES, feeRates, type QuoteInputs } from '../core/fees.js'
 import { forgetScripts, paypalSdkUrl, STRIPE_JS } from './embedded.js'
 import { NO_CARD_HERE, OnPagePayment, type OnPagePaymentTab, type OnPageStartArgs, type RetryStarted } from './onPagePayment.js'
 import type { CompleteReturnRef, QuoteInputsRef } from './types.js'
+import { PAYPAL_DECLINED_NOTE } from './paypalButtons.js'
+import { WRONG_PROCESSOR } from './stripe.js'
 import { PAYPAL_CARD_PAY_NAMESPACE, paypalCardPaySdkUrl } from './vault.js'
 
 const capture = vi.fn<(a: unknown) => Promise<{ status: string; declined?: true; reordered?: true } | null>>()
 const served: { inputs: QuoteInputs | undefined } = { inputs: undefined }
 vi.mock('convex/react', () => ({ useAction: () => capture, useQuery: () => served.inputs }))
 
-type StripeError = { message: string }
+type StripeError = { message: string; type?: string; payment_intent?: { id: string; status: string } }
 type Made = { options: Record<string, unknown>; updates: unknown[]; handlers: Record<string, (e: unknown) => void>; destroyed: boolean }
 type ButtonOptions = {
   fundingSource?: string
@@ -231,7 +233,7 @@ test('picker: a decline is said, and the next press passes the checkout the last
   })
   confirmPayment.mockImplementationOnce(async (o) => {
     calls.push(`confirmPayment ${o.clientSecret}`)
-    return { error: { message: 'Your card was declined.' } }
+    return { error: { type: 'card_error', message: 'Your card was declined.' } }
   })
   const navigate = vi.fn()
   render(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} navigate={navigate} />)
@@ -275,6 +277,109 @@ test('picker: the app refusing to start the PayPal payment is said in its words'
     await buttons[0].createOrder().catch((err: unknown) => buttons[0].onError(err))
   })
   expect(screen.getByRole('alert').textContent).toBe('Too many tries. Wait a minute.')
+})
+
+test('picker: a press on PayPal’s button while its capture is under way starts nothing, says “Paying…”, and holds the tabs', async () => {
+  const start = vi.fn((a: OnPageStartArgs) => {
+    calls.push(`start ${a.method} ${a.processor} ${a.replaces ?? '-'}`)
+    return Promise.resolve(paypalStarted(calls.length))
+  })
+  let answer: (r: { status: string; declined?: true }) => void = () => {}
+  capture.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+  render(<OnPagePayment {...props(start)} amountCents={2_500} tabs={TABS} method="paypal" navigate={vi.fn()} />)
+  await finish(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  const orderId = await act(async () => await buttons[0].createOrder())
+  let approving: Promise<void> = Promise.resolve()
+  act(() => void (approving = buttons[0].onApprove({ orderID: orderId }, {})))
+  expect(await screen.findByText('Paying…')).toBeTruthy()
+  expect(screen.getAllByRole('tab').every((t) => t.hasAttribute('disabled'))).toBe(true)
+  await act(async () => {
+    await expect(buttons[0].createOrder()).rejects.toThrow('This payment can’t be started now.')
+  })
+  await act(async () => {
+    answer({ status: 'pending', declined: true })
+    await approving
+  })
+  expect(screen.getByRole('alert').textContent).toBe(PAYPAL_DECLINED_NOTE)
+  expect(screen.queryByText('Paying…')).toBeNull()
+  expect(screen.getAllByRole('tab').some((t) => t.hasAttribute('disabled'))).toBe(false)
+  await act(async () => void (await buttons[0].createOrder()))
+  expect(calls).toEqual(['start paypal paypal -', 'start paypal paypal co_1'])
+})
+
+test('picker: a capture on PayPal’s button that answers failed is said like a decline, and the next press starts again', async () => {
+  const start = vi.fn((a: OnPageStartArgs) => {
+    calls.push(`start ${a.method} ${a.processor} ${a.replaces ?? '-'}`)
+    return Promise.resolve(paypalStarted(calls.length))
+  })
+  capture.mockResolvedValueOnce({ status: 'failed' })
+  const navigate = vi.fn()
+  render(<OnPagePayment {...props(start)} amountCents={2_500} tabs={TABS} method="paypal" navigate={navigate} />)
+  await finish(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => buttons[0].onApprove({ orderID: await buttons[0].createOrder() }, {}))
+  expect(screen.getByRole('alert').textContent).toBe(PAYPAL_DECLINED_NOTE)
+  expect(navigate).not.toHaveBeenCalled()
+  await act(async () => void (await buttons[0].createOrder()))
+  expect(calls).toEqual(['start paypal paypal -', 'start paypal paypal co_1'])
+})
+
+test('picker: a PayPal press the app started for another processor (or PayPal app) is refused before PayPal sees it', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const start = vi.fn(() => Promise.resolve(stripeStarted(1)))
+  render(<OnPagePayment {...props(start)} amountCents={2_500} tabs={TABS} method="paypal" />)
+  await finish(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(async () => {
+    await buttons[0].createOrder().catch((err: unknown) => buttons[0].onError(err))
+  })
+  expect(screen.getByRole('alert').textContent).toBe(WRONG_PROCESSOR)
+  expect(capture).not.toHaveBeenCalled()
+})
+
+test('picker: while a Stripe press is under way the tabs are held, so the press stays the tab pressed', async () => {
+  let answer: (s: StartedOnPage) => void = () => {}
+  const start = vi.fn(() => new Promise<StartedOnPage>((resolve) => (answer = resolve)))
+  confirmPayment.mockImplementation(async () => ({ error: { type: 'card_error', message: 'Your card was declined.' } }))
+  render(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} />)
+  await finish(STRIPE_JS)
+  await press(await enabled('Give $25'))
+  expect(screen.getAllByRole('tab').every((t) => t.hasAttribute('disabled'))).toBe(true)
+  await act(async () => answer(stripeStarted(1)))
+  await screen.findByText('Your card was declined.')
+  expect(screen.getAllByRole('tab').some((t) => t.hasAttribute('disabled'))).toBe(false)
+})
+
+test('picker: what one form reported (failed to load) isn’t read for another that reports nothing, so no fallback is offered for it', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const start = vi.fn<(a: OnPageStartArgs) => Promise<StartedOnPage>>()
+  const startRedirect = vi.fn<(a: OnPageStartArgs) => Promise<{ checkoutId: string; redirectUrl: string }>>()
+  const p = { ...props(start), paypalClientId: undefined, amountCents: 5_000, tabs: TABS, startRedirect }
+  const { rerender } = render(<OnPagePayment {...p} method="ach" />)
+  await finish(STRIPE_JS, 'error')
+  expect(await screen.findByRole('button', { name: 'Pay on Stripe’s site instead' })).toBeTruthy()
+  rerender(<OnPagePayment {...p} method="card" />)
+  expect((await screen.findByRole('alert')).textContent).toBe(NO_CARD_HERE)
+  expect(screen.queryByRole('button', { name: /instead/ })).toBeNull()
+})
+
+test('picker: a tab’s button and hint may be words from its quote, the same total the press sends as shown', async () => {
+  const args: OnPageStartArgs[] = []
+  const start = vi.fn((a: OnPageStartArgs) => {
+    args.push(a)
+    return Promise.resolve(stripeStarted(1))
+  })
+  const cents = (n: number) => `$${(n / 100).toFixed(2)}`
+  const tabs: OnPagePaymentTab[] = [
+    { method: 'card', label: 'Card', submitLabel: (q) => `Give ${cents(q.totalCents)} (${q.processor}, fee ${cents(q.feeCents)})` },
+    { method: 'ach', label: 'Bank', submitLabel: 'Give by bank', hint: (q) => `Total ${cents(q.totalCents)}` },
+  ]
+  render(<OnPagePayment {...props(start)} amountCents={1_000} coverFee tabs={tabs} />)
+  expect(screen.getByRole('tab', { name: /Bank/ }).textContent).toBe('BankTotal $10.09')
+  await finish(STRIPE_JS)
+  await press(await enabled('Give $10.61 (stripe, fee $0.61)'))
+  expect(args[0]).toMatchObject({ method: 'card', processor: 'stripe', totalCents: 1_061 })
 })
 
 test('picker: a script that won’t load offers the processor’s page; its press starts a redirect and goes there', async () => {
@@ -431,7 +536,7 @@ test('picker: a press on another tab after a decline passes the checkout the las
   })
   confirmPayment.mockImplementation(async (o) => {
     calls.push(`confirmPayment ${o.clientSecret}`)
-    return { error: { message: 'Your card was declined.' } }
+    return { error: { type: 'card_error', message: 'Your card was declined.' } }
   })
   render(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} />)
   await finish(STRIPE_JS)
@@ -479,7 +584,7 @@ test('picker: each press tells the app’s start the total the page showed and w
     args.push(a)
     return Promise.resolve({ checkoutId: 'co_9', redirectUrl: 'https://www.paypal.com/checkoutnow?token=ORDER9' })
   })
-  confirmPayment.mockImplementation(async () => ({ error: { message: 'Your card was declined.' } }))
+  confirmPayment.mockImplementation(async () => ({ error: { type: 'card_error', message: 'Your card was declined.' } }))
   render(<OnPagePayment {...props(start)} amountCents={1_000} coverFee tabs={TABS} startRedirect={startRedirect} leave={vi.fn()} />)
   await finish(STRIPE_JS)
   await press(await enabled('Give $25'))

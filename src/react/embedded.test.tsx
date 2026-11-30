@@ -134,6 +134,17 @@ test('PayPal: a restart that doesn’t ask for the order again leaves the next p
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+test('PayPal: a declined order PayPal can’t restart (no actions.restart) goes to the return page, which says how it stands', async () => {
+  const navigate = vi.fn()
+  completeReturn.mockResolvedValue({ status: 'pending', purpose: 'order', ref: { type: 'offering', id: 'o1' }, declined: true })
+  render(<PaypalButtons payment={paypalPayment} completeReturn={ref} navigate={navigate} />)
+  await finishScript(paypalSdkUrl('client-1'))
+  await waitFor(() => expect(buttons).toHaveLength(1))
+  await act(() => buttons[0].onApprove({ orderID: 'ORDER1' }, {}))
+  expect(navigate).toHaveBeenCalledWith(paypalPayment.returnUrl)
+  await expect(buttons[0].createOrder()).rejects.toThrow('This payment can’t be started now.')
+})
+
 test('PayPal: if capturing fails, the buyer still goes to the return page, which asks again', async () => {
   const navigate = vi.fn()
   completeReturn.mockRejectedValue(new Error('network'))

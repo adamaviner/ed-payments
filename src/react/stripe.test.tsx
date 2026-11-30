@@ -12,11 +12,13 @@ import {
   StripeRetryPayment,
   StripeSaveMethod,
   useStripeSetupReturn,
+  NO_AMOUNT_NOTE,
+  WRONG_PROCESSOR,
   type StripeAppearance,
 } from './stripe.js'
 import type { OnPagePayment } from '../client/index.js'
 
-type StripeError = { message: string }
+type StripeError = { message: string; type?: string; payment_intent?: { id: string; status: string } }
 type Made = { key: string; options: Record<string, unknown>; element: Record<string, unknown> | null; updates: unknown[]; handlers: Record<string, (e: unknown) => void>; destroyed: boolean }
 type Win = Window & { Stripe?: unknown }
 
@@ -25,6 +27,8 @@ let scripts: HTMLScriptElement[]
 /** Every call the fake Stripe and the app's callbacks got, in order. */
 let calls: string[]
 let fieldsError: StripeError | undefined
+/** While set, the fields' check (elements.submit) waits for it. */
+let pendingSubmit: Promise<void> | null
 /** What the fake elements.update does: by default records the change and answers at once. */
 let updateWith: ((o: unknown) => Promise<void> | void) | null
 const confirmSetup =
@@ -67,6 +71,7 @@ beforeEach(() => {
   made = []
   calls = []
   fieldsError = undefined
+  pendingSubmit = null
   updateWith = null
   confirmSetup.mockReset().mockImplementation(async (o) => {
     calls.push(`confirmSetup ${o.clientSecret}`)
@@ -96,6 +101,7 @@ beforeEach(() => {
         },
         submit: async () => {
           calls.push('submit')
+          await pendingSubmit
           return { error: fieldsError }
         },
         update: (o: unknown) => {
@@ -113,6 +119,7 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   delete (window as Win).Stripe
+  vi.useRealTimers()
   window.history.replaceState(null, '', '/')
 })
 
@@ -181,7 +188,7 @@ test('saving: the button checks the fields, then gets the SetupIntent, has Strip
 test('saving: Stripe refusing the method is said; the payer can try again', async () => {
   const createSetupIntent = vi.fn(() => Promise.resolve('seti_1_secret_x'))
   const onSaved = vi.fn(() => Promise.resolve())
-  confirmSetup.mockResolvedValueOnce({ error: { message: 'Your card was declined.' } })
+  confirmSetup.mockResolvedValueOnce({ error: { type: 'card_error', message: 'Your card was declined.' } })
   render(<StripeSaveMethod publishableKey="pk_test_1" createSetupIntent={createSetupIntent} onSaved={onSaved} submitLabel="Place bid" />)
   const button = await ready('Place bid')
   await press(button)
@@ -255,7 +262,7 @@ test('retry: the form shows for the amount with no PaymentIntent; Pay checks the
 
 test('retry: a bank payment on its way is reported as processing; a decline is said and can be tried again', async () => {
   const onPaid = vi.fn()
-  confirmPayment.mockResolvedValueOnce({ error: { message: 'Your card was declined.' } }).mockResolvedValueOnce({ paymentIntent: { status: 'processing' } })
+  confirmPayment.mockResolvedValueOnce({ error: { type: 'card_error', message: 'Your card was declined.' } }).mockResolvedValueOnce({ paymentIntent: { status: 'processing' } })
   render(<StripeRetryPayment publishableKey="pk_test_1" amountCents={500} createPayment={() => Promise.resolve('pi_1_secret_x')} onPaid={onPaid} submitLabel="Pay" />)
   const button = await ready('Pay')
   await press(button)
@@ -329,7 +336,7 @@ test('on-page: a frequency chosen during a press waits for it, and the press wai
   })
   confirmPayment.mockImplementation(async (o) => {
     calls.push(`confirmPayment ${o.clientSecret}`)
-    return { error: { message: 'Your card was declined.' } }
+    return { error: { type: 'card_error', message: 'Your card was declined.' } }
   })
   const props = { publishableKey: 'pk_test_1', amountCents: 2_500, start, submitLabel: 'Give $25' }
   const { rerender } = render(<StripeOnPagePayment {...props} />)
@@ -416,7 +423,7 @@ test('on-page: a decline is said; the next press starts again and pays, then goe
   const navigate = vi.fn()
   confirmPayment.mockImplementationOnce(async (o) => {
     calls.push(`confirmPayment ${o.clientSecret}`)
-    return { error: { message: 'Your card was declined.' } }
+    return { error: { type: 'card_error', message: 'Your card was declined.' } }
   })
   confirmPayment.mockImplementationOnce(async (o) => {
     calls.push(`confirmPayment ${o.clientSecret}`)
@@ -458,6 +465,54 @@ test('on-page: any other error from start is the form’s own sentence, never Co
   expect(screen.getByRole('alert').textContent).toBe('The payment couldn’t be started. Please try again.')
   expect(warn).toHaveBeenCalledWith('payments:', wire)
   expect(confirmPayment).not.toHaveBeenCalled()
+})
+
+test('on-page: a confirm error that isn’t the payer’s to fix (a lost connection) goes to the return page, which asks how it stands', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  confirmPayment.mockResolvedValueOnce({ error: { type: 'api_connection_error', message: 'Network error', payment_intent: { id: 'pi_1', status: 'requires_confirmation' } } })
+  const navigate = vi.fn()
+  const start = vi.fn(() => Promise.resolve(stripeOnPage(1)))
+  render(<StripeOnPagePayment publishableKey="pk_test_1" amountCents={2_500} start={start} submitLabel="Give $25" navigate={navigate} />)
+  const button = await ready('Give $25')
+  await press(button)
+  expect(navigate).toHaveBeenCalledWith('https://app.example.org/donate/thanks?payment_intent=pi_1')
+  expect(screen.queryByRole('alert')).toBeNull()
+  await press(button)
+  expect(start).toHaveBeenCalledTimes(1)
+})
+
+test('on-page: a start that made the payment for PayPal is refused before Stripe confirms anything', async () => {
+  const start = vi.fn(() => Promise.resolve<OnPagePayment>({ processor: 'paypal', orderId: 'ORDER1', clientId: 'client-1', returnUrl: 'https://app.example.org/donate/thanks' }))
+  render(<StripeOnPagePayment publishableKey="pk_test_1" amountCents={2_500} start={start} submitLabel="Give $25" navigate={vi.fn()} />)
+  await press(await ready('Give $25'))
+  expect(screen.getByRole('alert').textContent).toBe(WRONG_PROCESSOR)
+  expect(confirmPayment).not.toHaveBeenCalled()
+})
+
+test('on-page: a press starts the payment the form had when pressed, though the app’s start changes while the fields are checked', async () => {
+  let checked: () => void = () => {}
+  const first = vi.fn(() => Promise.resolve(stripeOnPage(1)))
+  const second = vi.fn(() => Promise.resolve(stripeOnPage(2)))
+  const props = { publishableKey: 'pk_test_1', amountCents: 2_500, submitLabel: 'Give $25', navigate: vi.fn() }
+  const { rerender } = render(<StripeOnPagePayment {...props} start={first} />)
+  const button = await ready('Give $25')
+  pendingSubmit = new Promise<void>((resolve) => (checked = resolve))
+  fireEvent.click(button)
+  rerender(<StripeOnPagePayment {...props} start={second} />)
+  await act(async () => checked())
+  await waitFor(() => expect(confirmPayment).toHaveBeenCalled())
+  expect(first).toHaveBeenCalledTimes(1)
+  expect(second).not.toHaveBeenCalled()
+})
+
+test('on-page: with no amount yet the form says what it waits for, and is never slow (no other way to pay is offered)', async () => {
+  vi.useFakeTimers()
+  const onLoad = vi.fn()
+  render(<StripeOnPagePayment publishableKey="pk_test_1" amountCents={0} start={() => Promise.resolve(stripeOnPage(1))} submitLabel="Give" onLoad={onLoad} />)
+  expect(screen.getByText(NO_AMOUNT_NOTE)).toBeTruthy()
+  await act(async () => void vi.advanceTimersByTime(20_000))
+  expect(onLoad).not.toHaveBeenCalledWith('slow')
+  expect(scripts).toHaveLength(0)
 })
 
 test('setup return: not back from a redirect is none, and loads nothing', () => {
