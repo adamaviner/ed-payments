@@ -1725,6 +1725,21 @@ describe('payments waiting on micro-deposits (verifying)', () => {
     expect(await s.calls('onFailed')).toHaveLength(0)
   })
 
+  test('the return page hears verifying with Stripe’s link and dates, after an on-page press and a hosted session alike', async () => {
+    const s = setup()
+    const bank = await verifying(s, 'o20')
+    await s.post('/stripe/webhook', bank.confirmed)
+    const a = await s.buy({ processor: 'stripe', method: 'ach', refId: 'h20', bankVerification: 'microdeposits' })
+    const session = (await s.status(a.checkoutId)).processorCheckoutId!
+    await s.post('/stripe/webhook', await stripe.pay(session, { behaviour: 'microdeposits' }))
+    for (const token of [bank.pi, session]) {
+      expect(await s.t.action(api.payments.completeReturn, { processor: 'stripe', token })).toMatchObject({
+        status: 'verifying',
+        verification: { url: expect.stringMatching(/^https:\/\/payments\.stripe\.com\/microdeposit/), arrivesAt: expect.any(Number), deadline: expect.any(Number) },
+      })
+    }
+  })
+
   test('a late payment on an expired checkout for the thing closes a hosted verifying one outside its chain and cancels the session’s PaymentIntent', async () => {
     const s = setup()
     const card = await s.stripeCheckout({ refId: 'v2' })

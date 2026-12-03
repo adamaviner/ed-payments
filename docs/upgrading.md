@@ -25,7 +25,19 @@ after upgrading, for the new event.
 - **Hosted bank sessions** now ask Stripe for instant verification explicitly (`payment_method_options.us_bank_account`).
   Before, Stripe Checkout's own default let a payer fall back to micro-deposits, which the library then recorded as
   `processing`.
-- `useCheckoutReturn` shows a `verifying` payment as `processing` for now.
+- **`on.abandoned`** (optional, `payments.args.abandoned`): told whenever the library gives up on a checkout nobody paid,
+  with `reason`: `expired` (an on-page press after 24 hours, a hosted session at Stripe's expiry, a PayPal order never
+  approved), `cancelled` (the payer closed it), `replaced` (a later press or retry for the same thing took its place) or
+  `closed` (another payment of the thing came first). Never for a `verifying` or `processing` one. Only checkouts started
+  after the upgrade carry it (the callbacks are stored on each checkout), so mark older unpaid records yourself once.
+  `replaced` and `closed` always have a later checkout of the thing: act only on the one your records hold as the latest.
+- **The return page's `verifying` state:** `completeReturn` returns `verification` (`{ url, arrivesAt, deadline }`) with
+  status `verifying`, on the app's page and after Stripe's hosted page alike, and `useCheckoutReturn` has a `verifying`
+  state with it (it used to show as `processing`). An app that words each state (a `Record` over `CheckoutReturnState`)
+  must add it; `<CheckoutVerifying verification={result.verification} />` says it in default words ("Waiting for bank
+  check", what to do, Stripe's link, the dates), and `words` rewords any part.
+- **Admin page:** `PaymentsAdminPage` has a "Waiting for bank check" tab (`PaymentsTab` `'verifying'`) listing `verifying`
+  checkouts with Stripe's deadline; `byStatus` rows carry `verification`. An app that keeps the tab in its URL meets the new value.
 
 ## v0.14.0
 

@@ -7,7 +7,7 @@ The functions of each entry point. Set-up is in the [README](../README.md) ("Ado
 `definePayments(components.payments, options).withCallbacks(wiring)` → `payments`. Options: `app`,
 `context` (a validator), `stripe`, `paypal` (`fromEnv.stripe()` / `.paypal()`), `siteUrl` (default
 `SITE_URL`), `fees`, `cardProcessors` (the processors that may take a new card, default both: quote never picks
-another for a card, and a card start or PayPal card save on another is refused), `limits`, `brandName`, `fetch` (tests). Wiring: `on` (all seven callbacks, and `verifying` for apps that allow micro-deposits),
+another for a card, and a card start or PayPal card save on another is refused), `limits`, `brandName`, `fetch` (tests). Wiring: `on` (all seven callbacks, `verifying` for apps that allow micro-deposits, and the optional `abandoned`),
 `authorize.admin`, `worker`.
 
 | Method                                                                                                | From                     | Does                                                                                                                                                                                                                                                                                                                  |
@@ -88,6 +88,20 @@ it is `failed`, `onFailed` with `declineCode: 'verification_expired'`. If anothe
 checkout it replaced, paid in another tab), the `verifying` one is closed like any open checkout it beat: `abandoned`,
 its payment canceled at Stripe, no `onFailed`. On the app's page the form sends a payer who typed the account in to
 `returnUrl` as it does a paid one. The checkout view has `bankVerification` and `verification` (`{ url, arrivesAt, deadline }`).
+`completeReturn` returns that `verification` beside status `verifying` (after the app's page or Stripe's hosted one), and
+`useCheckoutReturn` gives it as the `verifying` state; `CheckoutVerifying` words it (README, the return page).
+
+**Abandoned checkouts (`on.abandoned`).** Optional. Called, in the transaction that abandons it, whenever the library gives
+up on a checkout nobody paid and closes it at the processor, with `reason`: `expired` (an on-page press after 24 hours,
+a hosted session at Stripe's expiry, a PayPal order never approved; all through the sweep or Stripe's
+`checkout.session.expired`), `cancelled` (the payer closed it: `cancel` / `cancelCheckout`, PayPal's cancel page),
+`replaced` (a later press, or a later on-session retry, for the same thing took its place) or `closed` (another payment of
+the thing came first, so the library closed the rest of its chain and any `verifying` one). Never for a `verifying` or
+`processing` checkout: the sweep doesn't abandon those. `replaced` and `closed` always have another checkout of the thing
+after them, so an app that follows a record by its latest checkout acts only when the abandoned one is that latest (the
+reason says why, for apps that want to tell them apart). Money arriving later anyway is settled as usual: `paid` if
+nothing else paid the thing, else owed back. Handles are stored on each checkout, so checkouts started before an app
+wired it are never told.
 
 **One payment per thing.** A thing is this app's `ref` with its `purpose`, and it is paid once. `start` and
 `startScheduleCheckout` (every `ui`, `startOnPage` included) without `replaces` look at the thing's checkouts first, in the

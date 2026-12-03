@@ -24,6 +24,8 @@ export const payments = definePayments(components.payments, {
     refundNeeded: internal.shop.onRefundNeeded,
     dispute: internal.shop.onDispute,
     processing: internal.shop.onProcessing,
+    // Optional: a checkout nobody paid was given up on.
+    abandoned: internal.shop.onAbandoned,
     issues: internal.shop.onIssues,
     // Only for schedules (membership.ts): all three, and worker().schedules below.
     scheduleCharged: internal.membership.onCharged,

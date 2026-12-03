@@ -15,7 +15,7 @@ export async function completeReturn(
   ctx: RunActionCtx,
   { processor, token }: { processor: Processor; token: string },
   o: { limit?: (checkoutId: string) => Promise<void> } = {},
-): Promise<{ checkoutId: string; ref: Ref; purpose: string; status: CheckoutStatus; declined?: true; reordered?: true } | null> {
+): Promise<{ checkoutId: string; ref: Ref; purpose: string; status: CheckoutStatus; declined?: true; reordered?: true; verification?: { url: string; arrivesAt: number; deadline: number } } | null> {
   if (!token || token.length > 255) return null
   const found = await ctx.runQuery(p.component.checkouts.byProcessorId, { processorCheckoutId: token })
   if (!found && processor === 'paypal') return await reorderedReturn(p, ctx, token, o.limit)
@@ -38,6 +38,7 @@ export async function completeReturn(
     ref: found.ref,
     purpose: found.purpose,
     status: now?.status ?? found.status,
+    ...(now?.status === 'verifying' && now.verification ? { verification: now.verification } : {}),
     ...(outcome === 'declined' ? { declined: true as const } : outcome === 'reordered' ? { declined: true as const, reordered: true as const } : {}),
   }
 }

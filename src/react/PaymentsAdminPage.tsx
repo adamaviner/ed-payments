@@ -38,7 +38,7 @@ export interface PaymentsAdminPageProps {
 }
 
 /** The page's tabs: refunds and issues to act on, then payments by how they ended. */
-export type PaymentsTab = 'todo' | 'paid' | 'failed' | 'processing' | 'abandoned'
+export type PaymentsTab = 'todo' | 'paid' | 'failed' | 'verifying' | 'processing' | 'abandoned'
 
 /** A question the app asks before a refund, e.g. whether to put the item back on sale. */
 export interface RefundQuestion {
@@ -129,6 +129,7 @@ const TABS: { id: PaymentsTab; label: string }[] = [
   { id: 'todo', label: 'To do' },
   { id: 'paid', label: 'Paid' },
   { id: 'failed', label: 'Failed' },
+  { id: 'verifying', label: 'Waiting for bank check' },
   { id: 'processing', label: 'On the way' },
   { id: 'abandoned', label: 'Abandoned' },
 ]
@@ -509,10 +510,15 @@ function CheckoutRow({ shared, checkout, refunds }: { shared: Shared; checkout: 
   )
 }
 
-// ── Failed, on the way, abandoned ─────────────────────────────────────────────────────────────────
+// ── Failed, waiting for bank check, on the way, abandoned ─────────────────────────────────────────────────────────────────
 
 const ENDED: Record<Exclude<PaymentsTab, 'todo' | 'paid'>, { title: string; hint: string; none: string }> = {
   failed: { title: 'Failed', hint: 'Payments the processor refused or that couldn’t be made, newest first, with the reason given.', none: 'No failed payments.' },
+  verifying: {
+    title: 'Waiting for bank check',
+    hint: 'Bank payments waiting for the payer to confirm two small deposits on Stripe’s page (Stripe emails them the link), newest first. Nothing is taken until they do; Stripe gives up at the date shown.',
+    none: 'No payments waiting for a bank check.',
+  },
   processing: { title: 'On the way', hint: 'Bank payments started and not yet arrived, newest first. They become paid or failed by themselves.', none: 'No payments on the way.' },
   abandoned: { title: 'Abandoned', hint: 'Checkouts the payer left, that expired, or that a later try replaced, newest first. No money moved.', none: 'No abandoned checkouts.' },
 }
@@ -535,6 +541,7 @@ function Ended({ shared, status, pageSize }: { shared: Shared; status: keyof typ
                 <span className="block">{dollars(c.amountCents)}</span>
                 {c.settledAt !== null && <Muted>{when(c.settledAt)}</Muted>}
               </div>
+              {status === 'verifying' && c.verification && <Muted className="min-w-48 flex-1">Confirm by {when(c.verification.deadline)}</Muted>}
               {status === 'failed' && (
                 <div className="min-w-48 flex-1">
                   <span className="block">{c.lastError ?? 'No reason given.'}</span>

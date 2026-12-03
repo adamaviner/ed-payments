@@ -1,11 +1,11 @@
 // The page the buyer comes back to (shop.ts sends them to /items/:id/thanks). Stripe adds session_id
 // to the address, PayPal adds token; checkoutReturnToken reads either from the app's own router (plain
 // URL here), and the app owns every word shown. Safe to reload: the library is asked again and answers the same.
-import { checkoutReturnToken, type CheckoutReturnState, useCheckoutReturn } from '@earthdance/payments/react'
+import { CheckoutVerifying, checkoutReturnToken, type CheckoutReturnState, useCheckoutReturn } from '@earthdance/payments/react'
 import { useState } from 'react'
 import { api } from '../convex/_generated/api.js'
 
-const MESSAGES: Record<Exclude<CheckoutReturnState, 'checking' | 'error'>, string> = {
+const MESSAGES: Record<Exclude<CheckoutReturnState, 'checking' | 'error' | 'verifying'>, string> = {
   paid: 'Your payment went through. A confirmation email is on its way.',
   processing: 'Your bank transfer is on its way. It takes a few days; you’ll get an email when it arrives.',
   refund_needed: 'Sorry, this item was gone by the time your payment went through. You’ll be refunded in full.',
@@ -25,6 +25,8 @@ export function CheckoutReturn() {
         {result.reason === 'request_failed' && <button onClick={result.retry}>Check again</button>}
       </p>
     )
+  // A bank payment waiting for two small deposits: the library's words, with Stripe's link and the deadline.
+  if (result.state === 'verifying') return <CheckoutVerifying verification={result.verification} words={{ heading: 'Almost there: waiting for your bank check' }} />
   return (
     <p>
       {MESSAGES[result.state]} <a href={`/items/${result.ref.id}`}>Back to the item</a>

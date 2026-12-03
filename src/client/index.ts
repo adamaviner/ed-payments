@@ -579,12 +579,13 @@ export class Payments<C extends GenericValidator = GenericValidator> {
    * buttons call it when the buyer approves; `declined` then means PayPal refused what the buyer
    * chose and the buttons should let them choose again (the checkout is still pending). `reordered`
    * (on-page only): PayPal won't take that order again, so the checkout has a new one; start again with
-   * replaces to get it.
+   * replaces to get it. `verification` (status verifying, on-page or hosted): Stripe's page where the payer confirms the two
+   * small deposits, when they arrive and when Stripe gives up (ms).
    */
   async completeReturn(
     ctx: RunActionCtx,
     { processor, token }: { processor: Processor; token: string },
-  ): Promise<{ checkoutId: string; ref: Ref; purpose: string; status: CheckoutStatus; declined?: true; reordered?: true } | null> {
+  ): Promise<{ checkoutId: string; ref: Ref; purpose: string; status: CheckoutStatus; declined?: true; reordered?: true; verification?: { url: string; arrivesAt: number; deadline: number } } | null> {
     return await hosted.completeReturn(this, ctx, { processor, token })
   }
 

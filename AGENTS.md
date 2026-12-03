@@ -29,7 +29,9 @@ The README has the "Adopt in 5 steps" set-up, `docs/api.md` the API and `docs/up
    `rentalFinal` on one ref) or use a ref per part. Still refuse in `paid` what your records say is paid: that is the backstop.
 5. **One instance, all callbacks.** `definePayments(...).withCallbacks(...)` once, in `convex/payments.ts`.
    Every callback is required, even if it only logs, except `verifying`, which only an app that passes
-   `bankVerification: 'microdeposits'` needs. Use `payments.args.*` as their `args`.
+   `bankVerification: 'microdeposits'` needs, and `abandoned` (a checkout nobody paid was given up on, with `reason`
+   `expired`, `cancelled`, `replaced` or `closed`; act only on the checkout your records hold as the latest, since
+   `replaced` and `closed` have a later one). Use `payments.args.*` as their `args`.
 6. **Who may do what is the app's.** Gate your own actions (`setupPaymentMethod`, `setupPaypalMethod`,
    `savePaypalMethod`, `removeSavedMethod`, `chargeSaved`, `retryOnSession`, `retryWithPaypal`, and every schedule function, `changeScheduleMethod` included) with your own login; the admin functions go through `authorize.admin` (and `authorize.request` for those who may only ask for refunds, `authorize.stepUp` for a second check before a refund is approved or sent).
    A `stripeCustomerId` passed to adopt an existing Customer must come from your own records, never

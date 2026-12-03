@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
+import { CheckoutVerifying } from './CheckoutVerifying.js'
 import type { CompleteReturnRef } from './types.js'
 import { checkoutReturnToken, useCheckoutReturn } from './useCheckoutReturn.js'
 
-type Answer = { status: string; purpose: string; ref: { type: string; id: string } } | null
+type Answer = { status: string; purpose: string; ref: { type: string; id: string }; verification?: { url: string; arrivesAt: number; deadline: number } } | null
 const completeReturn = vi.fn<(a: { processor: string; token: string }) => Promise<Answer>>()
 
 vi.mock('convex/react', () => ({ useAction: () => completeReturn }))
@@ -79,6 +80,27 @@ test('maps every checkout status to a state', async () => {
     await waitFor(() => expect(result.current.state).toBe(state))
   }
   expect(completeReturn).toHaveBeenCalledTimes(cases.length)
+})
+
+test('verifying: a bank payment waiting for its payer to confirm two small deposits comes with Stripe’s link and dates', async () => {
+  const verification = { url: 'https://payments.stripe.com/microdeposit/pacs_1', arrivesAt: Date.UTC(2026, 11, 4, 17), deadline: Date.UTC(2026, 11, 13, 17) }
+  completeReturn.mockResolvedValue({ ...paid, status: 'verifying', verification })
+  const { result } = renderHook(() => useCheckoutReturn(ref, { processor: 'stripe', token: 'pi_verifying' }))
+  await waitFor(() => expect(result.current.state).toBe('verifying'))
+  expect(result.current).toMatchObject({ verification, purpose: 'order', ref: { id: 'o1' } })
+})
+
+test('CheckoutVerifying says what to do with Stripe’s link and the deadline, in the app’s words when it gives them', () => {
+  const verification = { url: 'https://payments.stripe.com/microdeposit/pacs_1', arrivesAt: Date.UTC(2026, 11, 4, 17), deadline: Date.UTC(2026, 11, 13, 17) }
+  const shown = render(<CheckoutVerifying verification={verification} />)
+  expect(shown.getByRole('heading').textContent).toBe('Waiting for bank check')
+  expect(shown.container.textContent).toContain('Confirm the two small deposits in your bank account')
+  expect(shown.container.textContent).toContain('December 13')
+  expect(shown.getByRole('link').getAttribute('href')).toBe(verification.url)
+  cleanup()
+  const reworded = render(<CheckoutVerifying verification={{ ...verification }} words={{ heading: 'Almost there', link: 'Go to Stripe' }} />)
+  expect(reworded.getByRole('heading').textContent).toBe('Almost there')
+  expect(reworded.getByRole('link').textContent).toBe('Go to Stripe')
 })
 
 test('a failed call is an error that retry asks again', async () => {

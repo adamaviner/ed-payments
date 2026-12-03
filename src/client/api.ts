@@ -77,10 +77,29 @@ export function publicApi<C extends GenericValidator>(p: Payments<C>) {
      */
     completeReturn: actionGeneric({
       args: { processor, token: v.string() },
-      handler: async (ctx, a): Promise<{ status: string; purpose: string; ref: { type: string; id: string }; declined?: true; reordered?: true } | null> => {
+      handler: async (
+        ctx,
+        a,
+      ): Promise<{
+        status: string
+        purpose: string
+        ref: { type: string; id: string }
+        declined?: true
+        reordered?: true
+        verification?: { url: string; arrivesAt: number; deadline: number }
+      } | null> => {
         // Counted once the token is a checkout's, per checkout: a token no checkout has (had) asks nothing of a processor and costs no one.
         const r = await completeReturn(p, ctx, a, { limit: (checkoutId) => p.takeLimits(ctx, 'return', `checkout:${checkoutId}`, 4) })
-        return r && { status: r.status, purpose: r.purpose, ref: r.ref, ...(r.declined ? { declined: r.declined } : {}), ...(r.reordered ? { reordered: r.reordered } : {}) }
+        return (
+          r && {
+            status: r.status,
+            purpose: r.purpose,
+            ref: r.ref,
+            ...(r.declined ? { declined: r.declined } : {}),
+            ...(r.reordered ? { reordered: r.reordered } : {}),
+            ...(r.verification ? { verification: r.verification } : {}),
+          }
+        )
       },
     }),
     /**

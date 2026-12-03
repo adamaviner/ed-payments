@@ -248,6 +248,17 @@ export const onProcessing = internalMutation({
   },
 })
 
+/**
+ * A checkout nobody paid was given up on. A bid keeps its own status until a payment is made (its retry page can start
+ * another), so the shop only logs it; replaced and closed ones have a later checkout and need nothing at all.
+ */
+export const onAbandoned = internalMutation({
+  args: payments.args.abandoned,
+  handler: async (_ctx, a) => {
+    if (a.reason === 'expired' || a.reason === 'cancelled') console.info(`Checkout ${a.checkoutId} for ${a.ref.type} ${a.ref.id} was abandoned (${a.reason}).`)
+  },
+})
+
 export const onRefunded = internalMutation({
   args: payments.args.refunded,
   handler: async (ctx, a) => {
