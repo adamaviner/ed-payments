@@ -5,7 +5,7 @@
 import { actionGeneric, internalActionGeneric, internalMutationGeneric, queryGeneric } from 'convex/server'
 import { v, type GenericValidator } from 'convex/values'
 import type { QuoteInputs } from '../core/fees.js'
-import type { Payments } from './index.js'
+import type { Payments, Verification } from './index.js'
 import { completeReturn } from './hosted.js'
 import { chargeNow } from './saved.js'
 import { runSchedules } from './schedules.js'
@@ -86,7 +86,7 @@ export function publicApi<C extends GenericValidator>(p: Payments<C>) {
         ref: { type: string; id: string }
         declined?: true
         reordered?: true
-        verification?: { url: string; arrivesAt: number; deadline: number }
+        verification?: Verification
       } | null> => {
         // Counted once the token is a checkout's, per checkout: a token no checkout has (had) asks nothing of a processor and costs no one.
         const r = await completeReturn(p, ctx, a, { limit: (checkoutId) => p.takeLimits(ctx, 'return', `checkout:${checkoutId}`, 4) })

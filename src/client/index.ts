@@ -178,9 +178,10 @@ export interface PaymentCallbacks<T> {
    */
   verifying?: Internal<Verifying<T>>
   /**
-   * Optional: the library gave up on a checkout nobody paid (reason expired, cancelled, replaced or closed); never for
-   * one verifying or processing. A checkout replaced or closed has another of the thing after it: act only on the one
-   * your records hold as the latest.
+   * Optional: the library gave up on a checkout nobody paid (reason expired, cancelled or replaced); never for one
+   * verifying or processing, nor one closed because another payment of the thing came first. The reason is information
+   * only: act whenever the checkout is the latest your records hold for the thing (a replacing start can fail, leaving it
+   * the latest).
    */
   abandoned?: Internal<Abandoned<T>>
   /** The nightly digest of new issues (send it to a person). */
@@ -377,6 +378,8 @@ export interface ChargeArgs<T> {
 export type CheckoutView = FunctionReturnType<ComponentApi['checkouts']['get']>
 export type Checkout = NonNullable<CheckoutView>
 export type CheckoutStatus = Checkout['status']
+/** Stripe's page where the payer confirms the two small deposits, when they arrive and when Stripe gives up (ms). */
+export type Verification = { url: string; arrivesAt: number; deadline: number }
 export type RefundView = FunctionReturnType<ComponentApi['refunds']['forCheckout']>[number]
 export type IssueView = FunctionReturnType<ComponentApi['issues']['list']>['page'][number]
 
@@ -585,7 +588,7 @@ export class Payments<C extends GenericValidator = GenericValidator> {
   async completeReturn(
     ctx: RunActionCtx,
     { processor, token }: { processor: Processor; token: string },
-  ): Promise<{ checkoutId: string; ref: Ref; purpose: string; status: CheckoutStatus; declined?: true; reordered?: true; verification?: { url: string; arrivesAt: number; deadline: number } } | null> {
+  ): Promise<{ checkoutId: string; ref: Ref; purpose: string; status: CheckoutStatus; declined?: true; reordered?: true; verification?: Verification } | null> {
     return await hosted.completeReturn(this, ctx, { processor, token })
   }
 

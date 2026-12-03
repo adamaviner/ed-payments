@@ -3,10 +3,11 @@ import { act, cleanup, render, renderHook, waitFor } from '@testing-library/reac
 import { StrictMode } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { CheckoutVerifying } from './CheckoutVerifying.js'
+import type { Verification } from '../client/index.js'
 import type { CompleteReturnRef } from './types.js'
 import { checkoutReturnToken, useCheckoutReturn } from './useCheckoutReturn.js'
 
-type Answer = { status: string; purpose: string; ref: { type: string; id: string }; verification?: { url: string; arrivesAt: number; deadline: number } } | null
+type Answer = { status: string; purpose: string; ref: { type: string; id: string }; verification?: Verification } | null
 const completeReturn = vi.fn<(a: { processor: string; token: string }) => Promise<Answer>>()
 
 vi.mock('convex/react', () => ({ useAction: () => completeReturn }))

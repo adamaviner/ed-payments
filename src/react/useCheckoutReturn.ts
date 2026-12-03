@@ -4,7 +4,7 @@
 import { useAction } from 'convex/react'
 import type { FunctionReturnType } from 'convex/server'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CheckoutStatus } from '../client/index.js'
+import type { CheckoutStatus, Verification } from '../client/index.js'
 import type { Processor } from '../core/types.js'
 import type { CompleteReturnRef, PaymentRef } from './types.js'
 
@@ -27,8 +27,7 @@ export type CheckoutReturn =
 
 export type CheckoutReturnState = CheckoutReturn['state']
 
-/** Stripe's page where the payer confirms the two small deposits, when they arrive and when Stripe gives up (ms). */
-export type Verification = { url: string; arrivesAt: number; deadline: number }
+export type { Verification }
 
 type Answer = FunctionReturnType<CompleteReturnRef>
 type Settled = Exclude<CheckoutReturn, { state: 'checking' }>

@@ -48,7 +48,7 @@ export async function sweep(p: Payments, ctx: RunActionCtx & { scheduler: Schedu
       // Past its time and gone at the processor (an account change, a deleted test object): nothing can pay it, so it
       // is closed rather than read again, and failing, at the front of every sweep.
       if (expired && err instanceof ProcessorError && err.status === 404) {
-        await ctx.runMutation(p.component.checkouts.abandon, { id: c.id, now: Date.now() })
+        await ctx.runMutation(p.component.checkouts.abandon, { id: c.id, reason: 'expired', now: Date.now() })
         out.abandoned++
         continue
       }
@@ -81,7 +81,7 @@ export async function sweep(p: Payments, ctx: RunActionCtx & { scheduler: Schedu
 }
 
 async function sweepOne(p: Payments, ctx: RunActionCtx, c: Checkout, expired: boolean) {
-  const abandon = () => ctx.runMutation(p.component.checkouts.abandon, { id: c.id, now: Date.now() })
+  const abandon = () => ctx.runMutation(p.component.checkouts.abandon, { id: c.id, reason: 'expired', now: Date.now() })
   if (!c.processorCheckoutId) return expired ? await abandon() : null
   if (c.processor === 'paypal') {
     const id = c.processorCheckoutId

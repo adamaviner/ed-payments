@@ -30,7 +30,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           id: string;
           now: number;
-          reason?: "expired" | "cancelled" | "replaced" | "closed";
+          reason: "expired" | "cancelled" | "replaced";
         },
         | { outcome: "abandoned" }
         | {

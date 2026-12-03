@@ -331,7 +331,7 @@ export async function sweepIntent(p: Payments, ctx: RunActionCtx & { scheduler: 
     return true
   }
   if (!expired) return false
-  const abandon = () => ctx.runMutation(p.component.checkouts.abandon, { id: c.id, now: Date.now() })
+  const abandon = () => ctx.runMutation(p.component.checkouts.abandon, { id: c.id, reason: 'expired', now: Date.now() })
   if (!c.processorCheckoutId) {
     await abandon()
     return true

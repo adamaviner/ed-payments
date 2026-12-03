@@ -99,10 +99,12 @@ export function callbackArgs<C extends GenericValidator>(context: C) {
     /**
      * abandoned: the library gave up on a checkout nobody paid, and closed it at the processor. reason: expired (24 hours
      * after an on-page press, at Stripe's session expiry, a PayPal order never approved), cancelled (its payer closed it),
-     * replaced (a later press or retry for the same thing took its place), closed (another payment of the thing came
-     * first). Never for one verifying or processing. A payment arriving later anyway is settled as usual (paid, or owed back).
+     * replaced (a later press or retry for the same thing is taking its place; that start can still fail). The reason is
+     * information only: act whenever this checkout is the latest your records hold for the thing. Never for one verifying
+     * or processing, nor for one closed because another payment of the thing came first (onPaid / onProcessing told that).
+     * A payment arriving later anyway is settled as usual (paid, or owed back).
      */
-    abandoned: { ...b, reason: v.union(v.literal('expired'), v.literal('cancelled'), v.literal('replaced'), v.literal('closed')) },
+    abandoned: { ...b, reason: v.union(v.literal('expired'), v.literal('cancelled'), v.literal('replaced')) },
     /** issues: the nightly digest of new issues (differences from the processors, disputes, charges with an unknown outcome). */
     issues: { issues: v.array(issueArg) },
   }

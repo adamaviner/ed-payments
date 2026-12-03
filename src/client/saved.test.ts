@@ -370,6 +370,15 @@ describe('a method that isn’t saved for the payer', () => {
     expect((await calls('onPaid')).map((c) => c.args)).toMatchObject([{ kind: 'onSession', context: { bidId: 'b1' }, paidCents: 5000 }])
   })
 
+  test('an on-session retry another retry takes over is told to the app as replaced', async () => {
+    const { t, calls, settle } = setup()
+    const id = await t.mutation(api.bids.charge, { user: 'nobody', bidId: 'b1', paymentMethodId: 'pm_gone' })
+    await settle()
+    const retry = await t.action(api.bids.retry, { checkoutId: id })
+    await t.action(api.bids.retryPaypal, { checkoutId: id })
+    expect((await calls('onAbandoned')).map((c) => [c.args.checkoutId, c.args.reason])).toEqual([[retry.checkoutId, 'replaced']])
+  })
+
   test('the other refusals still throw before anything is recorded', async () => {
     const { t, saved, calls } = setup()
     await expect(t.mutation(api.bids.charge, { user: 'nobody', bidId: 'b1', paymentMethodId: 'pm_gone', amountCents: 0 })).rejects.toThrow(/at least one cent/)

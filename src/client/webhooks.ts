@@ -151,7 +151,7 @@ async function onSession(p: Payments, ctx: RunActionCtx, type: string, s: Stripe
       await ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason: 'The bank payment failed.', now: Date.now() })
       return 'handled'
     case 'checkout.session.expired':
-      await ctx.runMutation(p.component.checkouts.abandon, { id: c.id, now: Date.now() })
+      await ctx.runMutation(p.component.checkouts.abandon, { id: c.id, reason: 'expired', now: Date.now() })
       return 'handled'
     default:
       return 'ignored'
