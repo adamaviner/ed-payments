@@ -7,6 +7,7 @@ import type { Doc, Id } from './_generated/dataModel.js'
 import { mutation, query, type MutationCtx } from './_generated/server.js'
 import { callHost, callbackBase, checkoutView, findSavedMethod, loadCheckout, notifyHost, openIssue, resolveIssue, view } from './lib.js'
 import { dollars } from '../core/money.js'
+import { MICRODEPOSITS_DAYS } from '../core/stripe.js'
 import { callbacks, checkoutKind, checkoutStatus, declineKind, method, payer, processor, ref } from './schema.js'
 import { giveBackOne, limitsArg, takeAll } from './limits.js'
 import { noteScheduleCheckout, scheduleAbandoned, scheduleFailed, schedulePaid, scheduleProcessing } from './schedules.js'
@@ -37,6 +38,7 @@ const createArgs = {
   /** A schedule's charge or first payment, and the period it pays. */
   scheduleId: v.optional(v.string()),
   schedulePeriod: v.optional(v.string()),
+  bankVerification: v.optional(v.literal('microdeposits')),
   limits: v.optional(limitsArg),
   now: v.number(),
 }
@@ -121,7 +123,7 @@ export const createCharge = mutation({
 /**
  * create for start and startScheduleCheckout: one payment per thing, an app's ref and purpose. Decided in this
  * transaction, so two starts at once (two tabs, a reload, a double press) make one checkout:
- * - a payment for the thing that is paid or on its way (paidForRef; a paid first payment of a cancelled schedule no longer counts), or a schedule
+ * - a payment for the thing that is paid or on its way, or waiting for its payer to confirm micro-deposits (paidForRef; a paid first payment of a cancelled schedule no longer counts), or a schedule
  *   for it (scheduleForThing, whatever started it), refuses the start, nothing made ({ paid });
  * - with replaces, the earlier checkout (when it is this app's for the same ref and purpose) is marked replacedBy, and one
  *   already replaced gives the replacing checkout's id back (created: false), with nothing made and no start counted;
@@ -129,7 +131,7 @@ export const createCharge = mutation({
  */
 export const createForRef = mutation({
   args: { ...createArgs, replaces: v.optional(v.string()) },
-  returns: v.union(v.object({ id: v.string(), created: v.boolean() }), v.object({ paid: v.union(v.literal('paid'), v.literal('processing')) })),
+  returns: v.union(v.object({ id: v.string(), created: v.boolean() }), v.object({ paid: v.union(v.literal('paid'), v.literal('processing'), v.literal('verifying')) })),
   handler: async (ctx, { replaces, ...a }) => {
     const oldId = replaces ? ctx.db.normalizeId('checkouts', replaces) : null
     const old = oldId ? await ctx.db.get(oldId) : null
@@ -221,7 +223,27 @@ export const markProcessing = mutation({
   },
 })
 
-const SETTLEABLE: ReadonlySet<Doc<'checkouts'>['status']> = new Set(['created', 'pending', 'processing', 'abandoned', 'failed'])
+/**
+ * A Stripe bank payment whose account was typed in by hand: nothing is debited until the payer confirms two small deposits
+ * on Stripe's page (up to MICRODEPOSITS_DAYS). The checkout waits as verifying, which the sweep never expires (it reads it
+ * again every six hours, as processingDue says), and the host's onVerifying is told once, with Stripe's page and the dates.
+ * Only an open checkout can start waiting: one closed meanwhile had its payment canceled at Stripe.
+ */
+export const markVerifying = mutation({
+  args: { id: v.string(), paymentRef: v.string(), url: v.string(), arrivesAt: v.number(), now: v.number() },
+  returns: v.union(v.object({ outcome: v.literal('verifying') }), already),
+  handler: async (ctx, { id, paymentRef, url, arrivesAt, now }) => {
+    const c = await loadCheckout(ctx, id)
+    if (c.status !== 'created' && c.status !== 'pending') return { outcome: 'already_handled' as const, status: c.status }
+    const verification = { url, arrivesAt, deadline: c.createdAt + MICRODEPOSITS_DAYS * 24 * 60 * 60_000 }
+    const patch = { status: 'verifying' as const, paymentRef, method: 'ach' as const, verification, lastError: undefined, lastCheckedAt: now }
+    await ctx.db.patch(c._id, patch)
+    await notifyHost(ctx, { ...c, ...patch }, 'onVerifying', { paymentRef, amountCents: c.amountCents, verifyUrl: url, arrivesAt, deadline: verification.deadline }, now)
+    return { outcome: 'verifying' as const }
+  },
+})
+
+const SETTLEABLE: ReadonlySet<Doc<'checkouts'>['status']> = new Set(['created', 'pending', 'verifying', 'processing', 'abandoned', 'failed'])
 
 /**
  * The money arrived. Records it and calls the host's onPaid in this same transaction, so "paid" and
@@ -307,21 +329,30 @@ export const settleFailed = mutation({
     declineCode: v.optional(v.string()),
     declineKind: v.optional(declineKind),
     processorCheckoutId: v.optional(v.string()),
+    /** Stripe gave up on a payment waiting on micro-deposits (their time ran out, too many wrong tries, it canceled the payment): a verifying checkout fails as verification_expired. */
+    verificationExpired: v.optional(v.boolean()),
     now: v.number(),
   },
   returns: v.union(v.object({ outcome: v.literal('failed') }), already),
   handler: async (ctx, { id, ...f }) => {
     const c = await loadCheckout(ctx, id)
-    if (c.status !== 'created' && c.status !== 'pending' && c.status !== 'processing') return { outcome: 'already_handled' as const, status: c.status }
+    if (c.status !== 'created' && c.status !== 'pending' && c.status !== 'verifying' && c.status !== 'processing') return { outcome: 'already_handled' as const, status: c.status }
     await failCheckout(ctx, c, f)
     return { outcome: 'failed' as const }
   },
 })
 
-type Failure = { reason: string; declined?: boolean; declineCode?: string; declineKind?: Doc<'checkouts'>['declineKind']; processorCheckoutId?: string; now: number }
+/** How a payment that waited on micro-deposits fails, whatever Stripe said. */
+const VERIFICATION_EXPIRED = { reason: 'The bank account wasn’t confirmed with its two small deposits in time.', declined: false, declineCode: 'verification_expired', declineKind: 'hard' as const }
+
+type Failure = { reason: string; declined?: boolean; declineCode?: string; declineKind?: Doc<'checkouts'>['declineKind']; processorCheckoutId?: string; verificationExpired?: boolean; now: number }
 
 /** settleFailed's work on a checkout still open: the row, the method marked, the host's onFailed and the schedule, in the caller's transaction. */
-async function failCheckout(ctx: MutationCtx, c: Doc<'checkouts'>, { reason, declined, declineCode, declineKind, processorCheckoutId, now }: Failure) {
+async function failCheckout(ctx: MutationCtx, c: Doc<'checkouts'>, failure: Failure) {
+  // However Stripe gives up on a payment waiting on micro-deposits (its time ran out, too many wrong tries, the payment
+  // canceled), nothing was debited: the payer never confirmed the account, and the host hears one code for it. The library
+  // never fails one it closes itself: closeChain abandons it first, so Stripe's word of the cancel finds it settled.
+  const { reason, declined, declineCode, declineKind, processorCheckoutId, now } = c.status === 'verifying' && failure.verificationExpired ? { ...failure, ...VERIFICATION_EXPIRED } : failure
   const wasProcessing = c.status === 'processing'
   const patch = { status: 'failed' as const, lastError: reason, settledAt: now, processorCheckoutId: c.processorCheckoutId ?? processorCheckoutId, declineCode, declineKind, parkedAt: undefined }
   await ctx.db.patch(c._id, patch)
@@ -729,26 +760,34 @@ export const offSessionDue = query({
   },
 })
 
-/** One app's payments on their way (processing) not looked at since `before`, longest first, for the sweep to read again. */
+/**
+ * One app's payments on their way (processing) or waiting on micro-deposits (verifying) not looked at since `before`,
+ * longest first, for the sweep to read again: neither expires, and Stripe names no webhook for micro-deposits that ran out.
+ */
 export const processingDue = query({
   args: { app: v.string(), before: v.number(), limit: v.number() },
   returns: v.array(checkoutView),
   handler: async (ctx, { app, before, limit }) => {
-    const rows = await ctx.db
-      .query('checkouts')
-      .withIndex('by_app_status_lastCheckedAt', (q) => q.eq('app', app).eq('status', 'processing').lt('lastCheckedAt', before))
-      .take(limit)
-    return rows.map(view)
+    const out: Doc<'checkouts'>[] = []
+    for (const status of ['processing', 'verifying'] as const) {
+      out.push(
+        ...(await ctx.db
+          .query('checkouts')
+          .withIndex('by_app_status_lastCheckedAt', (q) => q.eq('app', app).eq('status', status).lt('lastCheckedAt', before))
+          .take(limit)),
+      )
+    }
+    return out.map(view)
   },
 })
 
-/** The sweep is about to read a processing checkout again: noted first, so one whose read fails leaves processingDue's range too. */
+/** The sweep is about to read a processing or verifying checkout again: noted first, so one whose read fails leaves processingDue's range too. */
 export const noteChecked = mutation({
   args: { id: v.string(), now: v.number() },
   returns: v.null(),
   handler: async (ctx, { id, now }) => {
     const c = await loadCheckout(ctx, id)
-    if (c.status === 'processing') await ctx.db.patch(c._id, { lastCheckedAt: now })
+    if (c.status === 'processing' || c.status === 'verifying') await ctx.db.patch(c._id, { lastCheckedAt: now })
     return null
   },
 })

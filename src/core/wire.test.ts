@@ -27,6 +27,7 @@ import {
   searchActivity,
   searchTransactions,
   paypalEventType,
+  paymentIntentParams,
   sessionExpiry,
   sessionParams,
   sessionState,
@@ -120,6 +121,21 @@ describe('Stripe requests', () => {
     expect(p).toMatchObject({ success_url: 's', cancel_url: 'c' })
     expect(p).not.toHaveProperty('ui_mode')
     expect(p).not.toHaveProperty('wallet_options')
+  })
+
+  test('a bank account is verified instantly unless the start allows micro-deposits; one saved for later stays instant', () => {
+    const now = Date.UTC(2030, 0, 1)
+    const base = { app: 'market', checkoutId: 'k1', description: 'A bowl', amountCents: 2500, successUrl: 's', cancelUrl: 'c', expiresAt: now + 60 * MIN, now }
+    const instant = { verification_method: 'instant', financial_connections: { permissions: ['payment_method'] } }
+    const automatic = { ...instant, verification_method: 'automatic' }
+    expect(sessionParams({ ...base, method: 'ach' })).toMatchObject({ payment_method_options: { us_bank_account: instant } })
+    expect(sessionParams({ ...base, method: 'ach', bankVerification: 'microdeposits' })).toMatchObject({ payment_method_options: { us_bank_account: automatic } })
+    expect(sessionParams({ ...base, method: 'ach', bankVerification: 'microdeposits', customer: 'cus_1', saveForLater: true })).toMatchObject({ payment_method_options: { us_bank_account: instant } })
+    expect(sessionParams({ ...base, method: 'card', bankVerification: 'microdeposits' })).not.toHaveProperty('payment_method_options')
+    const intent = { app: 'market', checkoutId: 'k1', amountCents: 2500, description: 'A bowl', offSession: false, types: ['us_bank_account'] as const }
+    expect(paymentIntentParams(intent)).toMatchObject({ payment_method_options: { us_bank_account: instant } })
+    expect(paymentIntentParams({ ...intent, bankVerification: 'microdeposits' })).toMatchObject({ payment_method_options: { us_bank_account: automatic } })
+    expect(paymentIntentParams({ ...intent, bankVerification: 'microdeposits', customer: 'cus_1', saveForLater: true })).toMatchObject({ payment_method_options: { us_bank_account: instant } })
   })
 
   test('an embedded session is embedded_page with a return_url, and has no success or cancel page', () => {

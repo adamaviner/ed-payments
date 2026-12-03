@@ -1,0 +1,88 @@
+{
+  "_source": "Captured in Stripe test mode, 2026-12-02: an on-page bank PaymentIntent (verification_method automatic) confirmed with account details typed in (routing 110000000, account 000123456789), so it waits for micro-deposits. api_version set to the library's (the account default sent 2023-10-16); client secret, verification slug (it carries the account id) and request scrubbed.",
+  "id": "evt_test_payment_intent_requires_action",
+  "object": "event",
+  "api_version": "2026-10-28.endive",
+  "created": 1796258771,
+  "data": {
+    "object": {
+      "id": "pi_3UiOA3L4sVH3OBLn1al19X1q",
+      "object": "payment_intent",
+      "allowed_payment_method_types": ["us_bank_account"],
+      "amount": 2500,
+      "amount_capturable": 0,
+      "amount_details": {
+        "tip": {}
+      },
+      "amount_received": 0,
+      "application": null,
+      "application_fee_amount": null,
+      "automatic_payment_methods": null,
+      "canceled_at": null,
+      "cancellation_reason": null,
+      "capture_method": "automatic_async",
+      "client_secret": "<scrubbed>",
+      "confirmation_method": "automatic",
+      "created": 1796258771,
+      "currency": "usd",
+      "customer": null,
+      "customer_account": null,
+      "description": "Fixture",
+      "excluded_payment_method_types": null,
+      "invoice": null,
+      "last_payment_error": null,
+      "latest_charge": null,
+      "livemode": false,
+      "managed_payments": {
+        "enabled": false
+      },
+      "metadata": {
+        "app": "test",
+        "checkoutId": "fx-microdeposits"
+      },
+      "next_action": {
+        "type": "verify_with_microdeposits",
+        "verify_with_microdeposits": {
+          "arrival_date": 1796284800,
+          "hosted_verification_url": "https://payments.stripe.com/microdeposit?slug=pacs_test_scrubbed",
+          "microdeposit_type": "descriptor_code"
+        }
+      },
+      "on_behalf_of": null,
+      "payment_method": "pm_1UiOA3L4sVH3OBLngDYczLfR",
+      "payment_method_configuration_details": null,
+      "payment_method_options": {
+        "us_bank_account": {
+          "financial_connections": {
+            "permissions": ["payment_method"],
+            "prefetch": []
+          },
+          "mandate_options": {},
+          "transaction_purpose": "unspecified",
+          "verification_method": "automatic"
+        }
+      },
+      "payment_method_types": ["us_bank_account"],
+      "payment_record": null,
+      "processing": null,
+      "receipt_email": null,
+      "review": null,
+      "setup_future_usage": null,
+      "shared_payment_granted_token": null,
+      "shipping": null,
+      "source": null,
+      "statement_descriptor": null,
+      "statement_descriptor_suffix": null,
+      "status": "requires_action",
+      "transfer_data": null,
+      "transfer_group": null
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 0,
+  "request": {
+    "id": null,
+    "idempotency_key": null
+  },
+  "type": "payment_intent.requires_action"
+}

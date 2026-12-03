@@ -1,7 +1,7 @@
 // Settling a hosted checkout from what the processor says (webhook, return page, sweep): a Stripe session, a PayPal order,
 // the schedule's saved method, capturing an approved order. Split from hosted.ts, which starts checkouts.
 import { RECURRING_USAGE_PATTERN, orderMethod, captureFee, getOrderOrNull, moneyCents, orderCapture, orderVault, orderVaultWaiting, paypal, type PaypalOrder } from '../core/paypal.js'
-import { intentState, paymentIntentId, savedMethodKind, savedMethodLabel, sessionState, stripe, stripeFee, type StripeSession } from '../core/stripe.js'
+import { intentState, microdepositsOf, paymentIntentId, savedMethodKind, savedMethodLabel, sessionState, stripe, stripeFee, type StripeSession } from '../core/stripe.js'
 import { stripeDecline } from '../core/declines.js'
 import { ProcessorError, type Method } from '../core/types.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
@@ -33,13 +33,26 @@ export async function settleStripeSession(p: Payments, ctx: RunActionCtx, checko
     // arrive late: the PaymentIntent, read now, tells them apart.
     const fresh = await stripe.retrievePaymentIntent(p.stripeKeys(), pi, { fetch: p.fetch })
     const now = intentState(fresh)
+    // Complete and unpaid also while a bank account typed in at Checkout waits for its payer to confirm two small deposits.
+    const deposits = microdepositsOf(fresh)
+    if (deposits) return await ctx.runMutation(p.component.checkouts.markVerifying, { id: checkoutId, paymentRef: pi, url: deposits.url, arrivesAt: deposits.arrivesAt, now: Date.now() })
     if (now === 'paid') {
       const settled = await stripe.retrieveSession(p.stripeKeys(), s.id, { fetch: p.fetch })
       if (sessionState(settled) === 'paid') return await settleStripeSession(p, ctx, checkoutId, settled)
     }
     if (now === 'open' || now === 'canceled') {
       const reason = fresh.last_payment_error?.message ?? 'The bank payment failed.'
-      return await ctx.runMutation(p.component.checkouts.settleFailed, { id: checkoutId, reason, processorCheckoutId: s.id, ...stripeDecline(fresh.last_payment_error), now: Date.now() })
+      // Back to needing a method, or canceled, after its payer was asked to confirm deposits: Stripe gave up on them (a
+      // checkout the library closed was abandoned first, so it isn't failed here).
+      const verificationExpired = (await ctx.runQuery(p.component.checkouts.get, { id: checkoutId }))?.status === 'verifying'
+      return await ctx.runMutation(p.component.checkouts.settleFailed, {
+        id: checkoutId,
+        reason,
+        processorCheckoutId: s.id,
+        ...stripeDecline(fresh.last_payment_error),
+        verificationExpired,
+        now: Date.now(),
+      })
     }
   }
   if (state === 'processing') return await closedAtProcessor(p, ctx, await ctx.runMutation(p.component.checkouts.markProcessing, { id: checkoutId, paymentRef: pi ?? undefined, now: Date.now() }))

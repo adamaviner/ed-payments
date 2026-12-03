@@ -2,6 +2,31 @@
 
 What changed in each release, and what an app that uses the library has to do about it. Newest first.
 
+## Unreleased
+
+Not breaking for an app that doesn't ask for micro-deposits; **register the Stripe webhooks again** (`npx ed-payments webhooks`)
+after upgrading, for the new event.
+
+- **`bankVerification: 'microdeposits'`** on `start` / `startOnPage` (Stripe bank payments only): a payer whose bank
+  Stripe can't connect to may type the account in and confirm two small deposits days later. Without it nothing changes:
+  bank payments stay instant-only. On the app's own page pass the same value to `OnPagePayment` / `StripeOnPagePayment`
+  (`bankVerification`) or `onPagePaymentElementsOptions`. Saving for later (schedules, saved methods) stays instant.
+- **New checkout status `verifying`:** such a payment waiting for the deposits (up to 10 days). Code that switches on a
+  checkout's status (admin lists, `list`'s `status`, your own views) meets it; it is neither paid nor pending. The view
+  has `bankVerification` and `verification` (`{ url, arrivesAt, deadline }`).
+- **`on.verifying`** (optional, `payments.args.verifying`): told once a payment starts waiting, with Stripe's
+  `verifyUrl`, `arrivesAt` and `deadline`. Then `processing` and `paid` as for any bank payment, or `failed` with
+  `declineCode: 'verification_expired'` when Stripe gives up. One that another payment for the thing beat (in another
+  tab) is closed as `abandoned` without `onFailed`, as an open checkout is.
+- **One payment per thing:** a `verifying` payment refuses a new start for the same thing: "This payment is waiting for you
+  to confirm two small deposits in your bank account. Use the link in Stripe’s email to confirm them." (ConvexError data
+  `{ code: 'verifying', message }`, so an app can reword it).
+- **Webhooks:** `payment_intent.requires_action` is in `STRIPE_EVENTS`. Run `npx ed-payments webhooks --stripe <url>` again.
+- **Hosted bank sessions** now ask Stripe for instant verification explicitly (`payment_method_options.us_bank_account`).
+  Before, Stripe Checkout's own default let a payer fall back to micro-deposits, which the library then recorded as
+  `processing`.
+- `useCheckoutReturn` shows a `verifying` payment as `processing` for now.
+
 ## v0.14.0
 
 Not breaking; new options for apps.

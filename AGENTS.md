@@ -22,13 +22,14 @@ The README has the "Adopt in 5 steps" set-up, `docs/api.md` the API and `docs/up
    which run inside the library's transaction: write your rows there, and return `{ refuse }` from
    `paid` (or throw) when the sale can't happen, so the money is owed back.
    **One payment per thing:** a `ref` with its `purpose` is one thing, paid once. `start` and `startScheduleCheckout`
-   refuse a thing already paid or on its way ("This is already paid."; a schedule's paid first payment stops counting once that schedule is cancelled or lapses, so a member can rejoin under the same ref) and take its open checkout as `replaces`, so two
+   refuse a thing already paid, on its way or waiting for its payer to confirm micro-deposits ("This is already paid."; a schedule's paid first payment stops counting once that schedule is cancelled or lapses, so a member can rejoin under the same ref) and take its open checkout as `replaces`, so two
    tabs or a reload can't pay twice. Give each order, registration or gift its own ref, never one that many payments
    share (an offering sold more than once: pass `ref: { type, prefix }` and the library makes one per attempt, keeping
    it across presses of the same payer; `forRefPrefix` lists them); to pay in parts, name the part in `purpose` (`rentalDeposit` /
    `rentalFinal` on one ref) or use a ref per part. Still refuse in `paid` what your records say is paid: that is the backstop.
 5. **One instance, all callbacks.** `definePayments(...).withCallbacks(...)` once, in `convex/payments.ts`.
-   Every callback is required, even if it only logs. Use `payments.args.*` as their `args`.
+   Every callback is required, even if it only logs, except `verifying`, which only an app that passes
+   `bankVerification: 'microdeposits'` needs. Use `payments.args.*` as their `args`.
 6. **Who may do what is the app's.** Gate your own actions (`setupPaymentMethod`, `setupPaypalMethod`,
    `savePaypalMethod`, `removeSavedMethod`, `chargeSaved`, `retryOnSession`, `retryWithPaypal`, and every schedule function, `changeScheduleMethod` included) with your own login; the admin functions go through `authorize.admin` (and `authorize.request` for those who may only ask for refunds, `authorize.stepUp` for a second check before a refund is approved or sent).
    A `stripeCustomerId` passed to adopt an existing Customer must come from your own records, never

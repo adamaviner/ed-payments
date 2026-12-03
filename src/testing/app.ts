@@ -44,6 +44,7 @@ export const wiring: PaymentsWiring<Ctx> = {
       refundNeeded: h.refundNeeded,
       dispute: h.dispute,
       processing: h.processing,
+      verifying: h.verifying,
       issues: h.issues,
       scheduleCharged: h.scheduleCharged,
       scheduleFailed: h.scheduleFailed,
@@ -97,6 +98,7 @@ const startArgs = {
   context: v.optional(v.any()),
   expiresAt: v.optional(v.number()),
   refId: v.optional(v.string()),
+  bankVerification: v.optional(v.union(v.literal('instant'), v.literal('microdeposits'))),
 }
 
 export const defined = app.defineModules({
@@ -118,6 +120,7 @@ export const defined = app.defineModules({
     refunded: app.internalMutation({ args: payments.args.refunded, handler: async (ctx, a) => await record(ctx, 'onRefunded', a) }),
     refundNeeded: app.internalMutation({ args: payments.args.refundNeeded, handler: async (ctx, a) => await record(ctx, 'onRefundNeeded', a) }),
     processing: app.internalMutation({ args: payments.args.processing, handler: async (ctx, a) => await record(ctx, 'onProcessing', a) }),
+    verifying: app.internalMutation({ args: payments.args.verifying, handler: async (ctx, a) => await record(ctx, 'onVerifying', a) }),
     issues: app.internalMutation({ args: payments.args.issues, handler: async (ctx, a) => await record(ctx, 'onIssues', a) }),
     scheduleCharged: app.internalMutation({ args: payments.args.scheduleCharged, handler: async (ctx, a) => await record(ctx, 'scheduleCharged', a) }),
     scheduleFailed: app.internalMutation({ args: payments.args.scheduleFailed, handler: async (ctx, a) => await record(ctx, 'scheduleFailed', a) }),
@@ -219,6 +222,7 @@ export const defined = app.defineModules({
           cancelPath: '/checkout/o1',
           expiresAt: a.expiresAt,
           context: a.context ?? {},
+          bankVerification: a.bankVerification,
         }),
     }),
     /** The same, shown on the host's own page (PaypalButtons / StripeEmbeddedCheckout). */
@@ -238,6 +242,7 @@ export const defined = app.defineModules({
           expiresAt: a.expiresAt,
           context: a.context ?? {},
           ui: 'embedded',
+          bankVerification: a.bankVerification,
         }),
     }),
     /** The same, made at the payer's press on the host's own form (Payment Element or Card Fields); replaces is the last press's checkout. */
@@ -269,6 +274,7 @@ export const defined = app.defineModules({
           context: a.context ?? {},
           ui: 'onPage',
           replaces: a.replaces,
+          bankVerification: a.bankVerification,
         }),
     }),
     back: app.action({

@@ -4,7 +4,7 @@
 // Request shapes follow https://docs.stripe.com/api for API version 2026-10-28.endive (looked up
 // 2026-11-16). That version removed `payment_method_types` from Checkout Sessions, so the method is
 // chosen with `allowed_payment_method_types`, which only offers methods enabled in the Dashboard.
-import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES, type SavedMethodType } from './savedMethods.js'
+import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES, bankAccountOptions, type BankVerification, type SavedMethodType } from './savedMethods.js'
 import { ProcessorError, processorTimeout, type Fetch, type Method } from './types.js'
 import { refundKey } from './keys.js'
 
@@ -124,7 +124,27 @@ export interface StripePaymentIntent {
   last_payment_error?: { message?: string; code?: string; decline_code?: string; advice_code?: string } | null
   /** off_session: what pays it is saved to its Customer (a schedule's first payment made on the page). */
   setup_future_usage?: 'off_session' | 'on_session' | null
+  /** requires_action: what the payer must do; for a bank account typed in by hand, confirm two small deposits (payment_intent.requires_action.json). */
+  next_action?: StripeNextAction | null
   created: number
+}
+
+export interface StripeNextAction {
+  type: string
+  /** Unix seconds the deposits arrive by; Stripe's own page where the payer confirms them; how (amounts or a descriptor code). */
+  verify_with_microdeposits?: { arrival_date: number; hosted_verification_url: string; microdeposit_type?: 'amounts' | 'descriptor_code' | null } | null
+}
+
+/** What a payer is told when they start a payment again for something whose bank payment waits on micro-deposits. */
+export const VERIFYING_SENTENCE = 'This payment is waiting for you to confirm two small deposits in your bank account. Use the link in Stripe’s email to confirm them.'
+
+/** How long Stripe waits for a payer to confirm the deposits before the payment goes back to needing a payment method. */
+export const MICRODEPOSITS_DAYS = 10
+
+/** A PaymentIntent waiting for the payer to confirm two small deposits: Stripe's page for it and when they arrive (ms); null for any other state or action. */
+export function microdepositsOf(pi: Pick<StripePaymentIntent, 'status' | 'next_action'>): { url: string; arrivesAt: number } | null {
+  const m = pi.status === 'requires_action' && pi.next_action?.type === 'verify_with_microdeposits' ? pi.next_action.verify_with_microdeposits : null
+  return m ? { url: m.hosted_verification_url, arrivesAt: m.arrival_date * 1000 } : null
 }
 
 export interface StripeCustomer {
@@ -256,6 +276,8 @@ export interface SessionInput {
    * account the debit mandate; the payment and the saving are one step.
    */
   saveForLater?: boolean
+  /** A bank session's verification (bankAccountOptions): instant only unless microdeposits, and instant whenever it saves for later. */
+  bankVerification?: BankVerification
 }
 
 const MIN_EXPIRY_MS = 31 * 60_000
@@ -280,8 +302,9 @@ export function sessionParams(i: SessionInput): FormParams {
     client_reference_id: i.checkoutId,
     metadata,
     payment_intent_data: { metadata, description: i.description.slice(0, 1000), ...(i.saveForLater ? { setup_future_usage: 'off_session' } : {}) },
-    // Saved bank accounts are verified at once, as SetupIntents do (SAVED_METHOD_OPTIONS).
-    ...(i.saveForLater && i.method === 'ach' ? { payment_method_options: { us_bank_account: { verification_method: 'instant', financial_connections: { permissions: ['payment_method'] } } } } : {}),
+    // Stripe's default for a bank account allows micro-deposits, which only an app that asked for them can wait for; saved
+    // bank accounts are verified at once, as SetupIntents do (SAVED_METHOD_OPTIONS).
+    ...(i.method === 'ach' ? { payment_method_options: { us_bank_account: bankAccountOptions(i.bankVerification, i.saveForLater) } } : {}),
     line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: i.amountCents, product_data: { name: i.description.slice(0, 250) || 'Payment' } } }],
     expires_at: sessionExpiry(i.expiresAt, i.now),
     // Since 2026-10-28.endive the embedded value is `embedded_page` (`embedded` answers 400).
@@ -305,6 +328,8 @@ export interface PaymentIntentInput {
   types?: readonly SavedMethodType[]
   /** On-session only: save what pays it to the Customer for charging later with nobody present (a schedule's first payment). */
   saveForLater?: boolean
+  /** On-session only: how a bank account is verified (bankAccountOptions); instant when not given. */
+  bankVerification?: BankVerification
 }
 
 export function paymentIntentParams(i: PaymentIntentInput): FormParams {
@@ -313,7 +338,7 @@ export function paymentIntentParams(i: PaymentIntentInput): FormParams {
   const common = { amount: i.amountCents, currency: 'usd', customer: i.customer, description: i.description.slice(0, 1000), metadata, allowed_payment_method_types: [...types] }
   if (!i.offSession) {
     // Options only for a type the intent allows, as the browser's form passes them (retryPaymentElementsOptions).
-    const options = types.includes('us_bank_account') ? { payment_method_options: SAVED_METHOD_OPTIONS } : {}
+    const options = types.includes('us_bank_account') ? { payment_method_options: { us_bank_account: bankAccountOptions(i.bankVerification, i.saveForLater) } } : {}
     return { ...common, ...options, ...(i.saveForLater ? { setup_future_usage: 'off_session' } : {}) }
   }
   return { ...common, payment_method: i.paymentMethod, off_session: true, confirm: true, error_on_requires_action: true }
@@ -438,6 +463,7 @@ export const STRIPE_EVENTS = [
   'payment_intent.succeeded',
   'payment_intent.processing',
   'payment_intent.payment_failed',
+  'payment_intent.requires_action',
   'charge.refunded',
   'refund.created',
   'refund.updated',

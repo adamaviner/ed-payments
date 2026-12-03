@@ -32,6 +32,8 @@ type Settled = Exclude<CheckoutReturn, { state: 'checking' }>
 const STATES: Record<CheckoutStatus, Exclude<CheckoutReturnState, 'checking' | 'error'>> = {
   paid: 'paid',
   processing: 'processing',
+  // A bank payment waiting for its payer to confirm two small deposits: like one on its way, nothing more to do on this page.
+  verifying: 'processing',
   refund_needed: 'refund_needed',
   failed: 'failed',
   abandoned: 'cancelled',

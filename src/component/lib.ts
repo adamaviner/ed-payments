@@ -30,6 +30,10 @@ export const checkoutView = v.object({
   lastTriedAt: v.union(v.number(), v.null()),
   processorCheckoutId: v.union(v.string(), v.null()),
   paymentRef: v.union(v.string(), v.null()),
+  /** How a Stripe bank payment's account may be verified (start's bankVerification). */
+  bankVerification: v.union(v.literal('instant'), v.literal('microdeposits')),
+  /** verifying: Stripe's page where the payer confirms the two small deposits, when they arrive and when Stripe gives up (ms). */
+  verification: v.union(v.object({ url: v.string(), arrivesAt: v.number(), deadline: v.number() }), v.null()),
   /** PayPal declined at capture what the buyer chose: only the buyer captures it now. */
   paypalDeclinedAt: v.union(v.number(), v.null()),
   paidCents: v.union(v.number(), v.null()),
@@ -71,6 +75,8 @@ export function view(c: Doc<'checkouts'>): CheckoutView {
     lastTriedAt: c.lastTriedAt ?? null,
     processorCheckoutId: c.processorCheckoutId ?? null,
     paymentRef: c.paymentRef ?? null,
+    bankVerification: c.bankVerification ?? 'instant',
+    verification: c.verification ?? null,
     paypalDeclinedAt: c.paypalDeclinedAt ?? null,
     paidCents: c.paidCents ?? null,
     refundedCents: c.refundedCents,
@@ -188,8 +194,14 @@ export async function resolveIssue(ctx: MutationCtx, key: string, kind: IssueKin
   return true
 }
 
-/** Calls a callback that can't refuse anything (failed, refunded, refund needed, dispute, processing); a throw becomes a callback_failed issue. */
-export async function notifyHost(ctx: MutationCtx, c: Doc<'checkouts'>, name: 'onFailed' | 'onRefunded' | 'onRefundNeeded' | 'onDispute' | 'onProcessing', args: Record<string, unknown>, now: number) {
+/** Calls a callback that can't refuse anything (failed, refunded, refund needed, dispute, processing, verifying); a throw becomes a callback_failed issue. */
+export async function notifyHost(
+  ctx: MutationCtx,
+  c: Doc<'checkouts'>,
+  name: 'onFailed' | 'onRefunded' | 'onRefundNeeded' | 'onDispute' | 'onProcessing' | 'onVerifying',
+  args: Record<string, unknown>,
+  now: number,
+) {
   const handle = c.callbacks[name]
   if (!handle) return
   const res = await callHost<unknown>(ctx, handle, { ...callbackBase(c), ...args })

@@ -18,13 +18,14 @@ const forThing = (ctx: QueryCtx, t: Thing, status: Doc<'checkouts'>['status']) =
   ctx.db.query('checkouts').withIndex('by_app_ref_purpose_status', (q) => q.eq('app', t.app).eq('ref.type', t.ref.type).eq('ref.id', t.ref.id).eq('purpose', t.purpose).eq('status', status))
 
 /**
- * How a started payment for the thing stands when one paid it (and wasn't refunded in full) or is paying it by bank (and
- * counts: not owed back); null when none did. A refund_needed one was turned away (the app refused it, the amount was
+ * How a started payment for the thing stands when one paid it (and wasn't refunded in full), is paying it by bank (and
+ * counts: not owed back) or waits for its payer to confirm micro-deposits (verifying: it pays once they do); null when none did. A refund_needed one was turned away (the app refused it, the amount was
  * wrong, the buyer cancelled, or another payment came first, which is found itself), so it doesn't pay the thing.
  */
-export async function paidForRef(ctx: QueryCtx, t: Thing, except?: Id<'checkouts'>): Promise<'paid' | 'processing' | null> {
+export async function paidForRef(ctx: QueryCtx, t: Thing, except?: Id<'checkouts'>): Promise<'paid' | 'processing' | 'verifying' | null> {
   for await (const x of forThing(ctx, t, 'paid')) if (x._id !== except && started(x) && x.refundedCents < (x.paidCents ?? x.amountCents) && !(await scheduleEnded(ctx, x))) return 'paid'
   for await (const x of forThing(ctx, t, 'processing')) if (x._id !== except && started(x) && counts(x)) return 'processing'
+  for await (const x of forThing(ctx, t, 'verifying')) if (x._id !== except && started(x) && x.closedBy !== 'chain' && !cancelledByBuyer(x)) return 'verifying'
   return null
 }
 
@@ -95,7 +96,9 @@ export async function paidElsewhere(ctx: MutationCtx, c: Doc<'checkouts'>): Prom
   // A started payment outside any chain (its checkout had closed before the next start) still pays the thing once: one
   // another start paid, or a schedule for the thing other than its own, came first.
   if (!started(c)) return false
-  if (await paidForRef(ctx, c, c._id)) return true
+  // One only waiting for its payer to confirm micro-deposits has moved no money yet: this payment, settling first, is the one.
+  const other = await paidForRef(ctx, c, c._id)
+  if (other === 'paid' || other === 'processing') return true
   const schedule = await scheduleForThing(ctx, c)
   return !!schedule && schedule._id !== c.scheduleId
 }
@@ -144,12 +147,15 @@ export const counts = (x: Doc<'checkouts'>) => (x.status === 'paid' || x.status 
 
 /**
  * c's payment came first in its chain of presses: the others still open are closed, so the buyer's other tab can't pay
- * them (a payment that comes anyway is owed back). A starting schedule of theirs ends without telling the app, as for a
- * replaced one. One a PayPal capture holds right now is left to settle, and is owed back. Returns the ids closed, for the
- * client to close at the processor too (none: nothing).
+ * them (a payment that comes anyway is owed back). So is one waiting on micro-deposits, in the chain or (for a started
+ * payment) anywhere for the thing, as its payer could still confirm it and be debited a second time. A starting schedule
+ * of theirs ends without telling the app, as for a replaced one. One a PayPal capture holds right now is left to settle,
+ * and is owed back. Returns the ids closed, for the client to close at the processor too (none: nothing).
  */
 export async function closeChain(ctx: MutationCtx, c: Doc<'checkouts'>, now: number): Promise<{ closed?: string[] }> {
-  const open = (await chainOf(ctx, c)).filter((x) => (x.status === 'created' || x.status === 'pending') && !(x.captureClaimedAt !== undefined && now - x.captureClaimedAt < CAPTURE_CLAIM_MS))
+  const waiting = started(c) ? (await forThing(ctx, c, 'verifying').take(MAX_CHAIN)).filter((x) => x._id !== c._id && started(x)) : []
+  const chain = (await chainOf(ctx, c)).filter((x) => x.status === 'created' || x.status === 'pending' || x.status === 'verifying')
+  const open = [...new Map([...chain, ...waiting].map((x) => [x._id, x])).values()].filter((x) => !(x.captureClaimedAt !== undefined && now - x.captureClaimedAt < CAPTURE_CLAIM_MS))
   for (const x of open) {
     await ctx.db.patch(x._id, { status: 'abandoned', settledAt: now, closedBy: 'chain' })
     await scheduleAbandoned(ctx, x, now, { quiet: true })

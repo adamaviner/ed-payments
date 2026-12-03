@@ -1,5 +1,5 @@
 {
-  "_source": "Stripe test mode, API 2026-10-28.endive, captured 2026-11-17",
+  "_source": "Stripe test mode, API 2026-10-28.endive, captured 2026-11-17; payment_method_options as Stripe answered a bank session made with verification_method instant, 2026-12-02",
   "id": "cs_test_a0AHZDolrUrD47HTNSQjGh64hmYMc7lUD4ZCPZnY6GnH68kh9wY1OrVW7j",
   "object": "checkout.session",
   "adaptive_pricing": {
@@ -93,7 +93,15 @@
   "payment_link": null,
   "payment_method_collection": "if_required",
   "payment_method_configuration_details": null,
-  "payment_method_options": {},
+  "payment_method_options": {
+    "us_bank_account": {
+      "financial_connections": {
+        "permissions": ["payment_method"],
+        "prefetch": []
+      },
+      "verification_method": "instant"
+    }
+  },
   "payment_method_types": ["us_bank_account"],
   "payment_status": "unpaid",
   "permissions": null,

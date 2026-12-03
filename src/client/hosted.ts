@@ -7,7 +7,7 @@ import { stripeMethodType } from '../core/savedMethods.js'
 import { stripe } from '../core/stripe.js'
 import { isMethodFor, tagFor, type Method, type Ref } from '../core/types.js'
 import type { EmbeddedPayment, OnPagePayment, Payments, RunActionCtx, StartArgs, StartedEmbedded, StartedOnPage, StartedRedirect } from './index.js'
-import { PAID_SENTENCE, attachStarted, resolveRef, reuseOrClose } from './hostedReuse.js'
+import { attachStarted, refusePaid, resolveRef, reuseOrClose } from './hostedReuse.js'
 import { cleanPayer, serverErrorText, refuseChangedQuote, withParam } from './util.js'
 
 const DEFAULT_EXPIRY_MS = 3 * 60 * 60_000
@@ -93,10 +93,11 @@ async function begin(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown> & { r
     callbacks: await p.handles(),
     limits: await p.limits(ctx, 'start', a.payer.email, 1, a.limitKey),
     ...(save ? { scheduleId: save.scheduleId, schedulePeriod: save.schedulePeriod, stripeCustomerId: save.stripeCustomerId } : {}),
+    ...(microdeposits(a, !!save) ? { bankVerification: 'microdeposits' as const } : {}),
     now,
   }
   const made = await ctx.runMutation(p.component.checkouts.createForRef, { ...row, replaces: a.replaces })
-  if ('paid' in made) throw new ConvexError(PAID_SENTENCE[made.paid])
+  if ('paid' in made) refusePaid(made.paid)
   if (!made.created) return { replacedBy: made.id }
   const checkoutId = made.id
   try {
@@ -110,6 +111,10 @@ async function begin(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown> & { r
     throw new ConvexError(`${a.processor === 'stripe' ? 'Stripe' : 'PayPal'} couldn’t start the payment just now. Please try again in a moment.`)
   }
 }
+
+/** A Stripe bank payment the app let fall back to micro-deposits; one that saves its method for a schedule stays instant. */
+export const microdeposits = (a: Pick<StartArgs<unknown>, 'processor' | 'method' | 'bankVerification'>, saves: boolean) =>
+  a.bankVerification === 'microdeposits' && a.processor === 'stripe' && a.method === 'ach' && !saves
 
 export async function startStripe(p: Payments, checkoutId: string, a: StartArgs<unknown>, returnUrl: string, cancelUrl: string, expiresAt: number, now: number, save?: { stripeCustomerId?: string }) {
   if (a.ui === 'onPage') {
@@ -125,6 +130,7 @@ export async function startStripe(p: Payments, checkoutId: string, a: StartArgs<
         offSession: false,
         types: [stripeMethodType(a.method === 'ach' ? 'ach' : 'card')],
         saveForLater: !!save?.stripeCustomerId,
+        bankVerification: microdeposits(a, !!save) ? 'microdeposits' : 'instant',
       },
       { fetch: p.fetch, idempotencyKey: `checkout-${checkoutId}` },
     )
@@ -147,6 +153,7 @@ export async function startStripe(p: Payments, checkoutId: string, a: StartArgs<
       expiresAt,
       now,
       embedded,
+      bankVerification: microdeposits(a, !!save) ? 'microdeposits' : 'instant',
       ...(save?.stripeCustomerId ? { customer: save.stripeCustomerId, saveForLater: true } : {}),
     },
     { fetch: p.fetch },

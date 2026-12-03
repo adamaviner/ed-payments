@@ -31,7 +31,7 @@ let made: Made[]
 let buttons: ButtonOptions[]
 let cardFields: CardOptions[]
 let calls: string[]
-const confirmPayment = vi.fn<(o: { clientSecret: string }) => Promise<{ error?: StripeError; paymentIntent?: { id?: string; status: string } }>>()
+const confirmPayment = vi.fn<(o: { clientSecret: string }) => Promise<{ error?: StripeError; paymentIntent?: { id?: string; status: string; next_action?: { type?: string } } }>>()
 const completeReturn = 'completeReturn' as unknown as CompleteReturnRef
 const quoteInputs = 'quoteInputs' as unknown as QuoteInputsRef
 const win = () => window as unknown as Record<string, unknown>
@@ -244,6 +244,17 @@ test('picker: a decline is said, and the next press passes the checkout the last
   expect(screen.getByRole('alert').textContent).toBe('Your card was declined.')
   await press(button)
   expect(calls).toEqual(['submit', 'start card stripe -', 'confirmPayment pi_1_secret_x', 'submit', 'start card stripe co_1', 'confirmPayment pi_2_secret_x'])
+  expect(navigate).toHaveBeenCalledWith('https://app.example.org/thanks?payment_intent=pi_1')
+})
+
+test('picker: a bank account typed in, waiting on micro-deposits (requires_action), goes to the return page rather than reading as a decline', async () => {
+  const start = vi.fn(() => Promise.resolve(stripeStarted(1)))
+  confirmPayment.mockImplementationOnce(async () => ({ paymentIntent: { id: 'pi_1', status: 'requires_action', next_action: { type: 'verify_with_microdeposits' } } }))
+  const navigate = vi.fn()
+  render(<OnPagePayment {...props(start)} amountCents={1_000} tabs={TABS} navigate={navigate} />)
+  await finish(STRIPE_JS)
+  await press(await enabled('Give $25'))
+  expect(screen.queryByRole('alert')).toBeNull()
   expect(navigate).toHaveBeenCalledWith('https://app.example.org/thanks?payment_intent=pi_1')
 })
 

@@ -116,6 +116,7 @@ async function actOnStripe(p: Payments, ctx: RunActionCtx, event: StripeEvent): 
     case 'payment_intent.succeeded':
     case 'payment_intent.processing':
     case 'payment_intent.payment_failed':
+    case 'payment_intent.requires_action':
       return await onIntentEvent(p, ctx, event.type, object as unknown as StripePaymentIntent)
     case 'charge.refunded':
       return await onChargeRefunded(p, ctx, object as unknown as StripeCharge)

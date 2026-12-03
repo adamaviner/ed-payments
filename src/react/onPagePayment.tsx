@@ -11,6 +11,7 @@ import { useQuery } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { quote, type QuoteInputs } from '../core/fees.js'
 import type { Method, Processor } from '../core/types.js'
+import type { BankVerification } from '../core/savedMethods.js'
 import type { OnPagePayment as OnPage, RetryStarted, StartedOnPage, StartedRedirect } from '../client/index.js'
 import { Fallback, useReportBusy, type Load } from './embedded.js'
 import { payerMessage } from './errors.js'
@@ -131,6 +132,8 @@ export interface NewOnPagePaymentProps extends Shared {
   quoteInputs: QuoteInputsRef
   /** A schedule's first payment: the method is saved for the next ones. Switching keeps a typed Stripe card. */
   saveForLater?: boolean
+  /** As the start's bankVerification for Stripe bank payments: microdeposits lets a payer type their account in. */
+  bankVerification?: BankVerification
   /**
    * The app's action around payments.startOnPage, priced on the server with payments.quote for this method, passing the
    * processor and total the page showed as `shown`. Called only at a press, with the checkout the last press started as replaces.
@@ -372,6 +375,7 @@ function NewPanel({
       amountCents={totalCents}
       methods={[method === 'ach' ? 'ach' : 'card']}
       saveForLater={p.saveForLater}
+      bankVerification={p.bankVerification}
       payer={p.payer}
       start={start}
       submitLabel={label}

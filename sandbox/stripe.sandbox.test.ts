@@ -245,4 +245,45 @@ describe('on-page payments through the library', () => {
     expect(confirmed).toMatchObject({ status: 'processing' })
     expect(await t.action(api.shop.back, { processor: 'stripe', token: intentOf(started.onPage.clientSecret) })).toEqual({ checkoutId: started.checkoutId, status: 'processing' })
   })
+
+  /**
+   * What the Payment Element sends for a bank account typed in by hand (Stripe's test account), with the payer's name and
+   * email as billingFor puts them on the payment method: the billing email Stripe sends its micro-deposit email to.
+   */
+  const typedIn =
+    '&payment_method_data[type]=us_bank_account&payment_method_data[us_bank_account][routing_number]=110000000&payment_method_data[us_bank_account][account_number]=000123456789' +
+    '&payment_method_data[us_bank_account][account_holder_type]=individual&payment_method_data[billing_details][name]=Test%20Payer&payment_method_data[billing_details][email]=payer%40example.org' +
+    '&mandate_data[customer_acceptance][type]=online&mandate_data[customer_acceptance][online][ip_address]=127.0.0.1&mandate_data[customer_acceptance][online][user_agent]=sandbox'
+
+  async function waitingOnDeposits(h: ReturnType<typeof harness>) {
+    const started = await h.t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'ach', amountCents: 2500, email: 'payer@example.org', bankVerification: 'microdeposits' })
+    if (started.onPage.processor !== 'stripe') throw new Error('expected a Stripe on-page payment')
+    const pi = intentOf(started.onPage.clientSecret)
+    const confirmed = await stripePost<{ status?: string; next_action?: { type: string } }>(`/v1/payment_intents/${pi}/confirm`, typedIn.slice(1))
+    expect(confirmed).toMatchObject({ status: 'requires_action', next_action: { type: 'verify_with_microdeposits' } })
+    expect(await h.t.action(api.shop.back, { processor: 'stripe', token: pi })).toEqual({ checkoutId: started.checkoutId, status: 'verifying' })
+    return { checkoutId: started.checkoutId, pi }
+  }
+
+  test('micro-deposits: a bank account typed in waits (verifying), the payer’s email is its billing email, and confirmed (SM11AA) it is on its way', async () => {
+    const h = harness()
+    const { checkoutId, pi } = await waitingOnDeposits(h)
+    const told = await h.calls('onVerifying')
+    expect(told).toMatchObject([{ checkoutId, paymentRef: pi, verifyUrl: expect.stringMatching(/^https:\/\/payments\.stripe\.com\/microdeposit/) }])
+    expect(told[0].arrivesAt).toBeGreaterThan(Date.now())
+    const read = await stripe.paymentIntentWithMethod(keys, pi, o)
+    expect(typeof read.payment_method === 'object' && read.payment_method ? (read.payment_method as { billing_details?: { email?: string } }).billing_details?.email : null).toBe('payer@example.org')
+    expect(await stripePost(`/v1/payment_intents/${pi}/verify_microdeposits`, 'descriptor_code=SM11AA')).toMatchObject({ status: 'processing' })
+    expect(await h.t.action(api.shop.back, { processor: 'stripe', token: pi })).toEqual({ checkoutId, status: 'processing' })
+    expect(await h.calls('onProcessing')).toHaveLength(1)
+  })
+
+  test('micro-deposits Stripe stopped waiting for (SM44DD): the six-hourly re-check fails the payment as verification_expired', async () => {
+    const h = harness()
+    const { checkoutId, pi } = await waitingOnDeposits(h)
+    const timedOut = await stripePost<{ status?: string; last_payment_error?: { code?: string } }>(`/v1/payment_intents/${pi}/verify_microdeposits`, 'descriptor_code=SM44DD')
+    expect(timedOut).toMatchObject({ status: 'requires_payment_method', last_payment_error: { code: 'payment_intent_payment_attempt_expired' } })
+    await h.sweep(Date.now() + 7 * 60 * 60_000)
+    expect(await h.calls('onFailed')).toMatchObject([{ checkoutId, declineCode: 'verification_expired', wasProcessing: false }])
+  })
 })

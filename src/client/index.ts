@@ -42,6 +42,7 @@ import {
 } from '../core/fees.js'
 import { PAYPAL_LIVE_API, PAYPAL_SANDBOX_API, paypalToken, type PaypalKeys } from '../core/paypal.js'
 import type { StripeKeys } from '../core/stripe.js'
+import type { BankVerification } from '../core/savedMethods.js'
 import { accountFingerprint, decryptToken, encryptToken } from '../core/tokenCrypt.js'
 import { ProcessorError, type Fetch, type Method, type Payer, type Processor, type Ref, type SavedMethodKind } from '../core/types.js'
 import { adminApi, publicApi, worker, type AdminApiOptions } from './api.js'
@@ -71,6 +72,7 @@ import {
   type Paid,
   type PaidResult,
   type Processing,
+  type Verifying,
   type RefundNeeded,
   type Refunded,
   type ScheduleChanged,
@@ -98,6 +100,7 @@ export type {
   StartScheduleCheckoutArgs,
   StartOnPageArgs,
   Shown,
+  BankVerification,
 }
 export * from './validators.js'
 export { fromEnv, isLive, stripeProblems, paypalProblems, type KeySource, type Problem } from './env.js'
@@ -168,6 +171,11 @@ export interface PaymentCallbacks<T> {
   refundNeeded: Internal<RefundNeeded<T>>
   dispute: Internal<Dispute<T>>
   processing: Internal<Processing<T>>
+  /**
+   * Optional: a bank payment started with bankVerification 'microdeposits' waits for its payer to confirm two small
+   * deposits (Stripe's link and dates). Without it nothing is told until processing or failed.
+   */
+  verifying?: Internal<Verifying<T>>
   /** The nightly digest of new issues (send it to a person). */
   issues: Internal<IssuesDigest>
   /** Only for schedules (all three, then): a period's charge was paid. */
@@ -278,6 +286,14 @@ export interface StartArgs<T> {
    * Required by startOnPage; pass it to a fallback redirect too.
    */
   shown?: Shown
+  /**
+   * Stripe bank payments (method 'ach') only. instant (default): the payer signs in to their bank (Financial Connections)
+   * and nothing waits. microdeposits: a payer whose bank Stripe can't connect to may type the account in; the payment then
+   * waits (status verifying, on.verifying told) up to 10 days for them to confirm two small deposits on Stripe's page,
+   * which Stripe emails them (the payer's email is the billing email). A payment that saves the method (a schedule's
+   * first) stays instant. On your own page, give the form the same value (onPagePaymentElementsOptions, OnPagePayment's bankVerification).
+   */
+  bankVerification?: BankVerification
 }
 
 export type StartUi = 'redirect' | 'embedded' | 'onPage'
@@ -490,6 +506,7 @@ export class Payments<C extends GenericValidator = GenericValidator> {
       onRefundNeeded: await createFunctionHandle(on.refundNeeded),
       onDispute: await createFunctionHandle(on.dispute),
       onProcessing: await createFunctionHandle(on.processing),
+      ...(on.verifying ? { onVerifying: await createFunctionHandle(on.verifying) } : {}),
     }
   }
 

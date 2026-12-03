@@ -38,9 +38,11 @@ interface Session {
  * ok (pm_card_visa), decline (pm_card_chargeCustomerFail), auth (pm_card_authenticationRequired),
  * bank (pm_usBankAccount_success: processing, then paid when settleBank says), and two declines that
  * test mode can't attach: insufficient (decline_code insufficient_funds) and lost (lost_card,
- * advice do_not_try_again), shaped like the real decline.
+ * advice do_not_try_again), shaped like the real decline. microdeposits: bank details typed in by hand, so the payment
+ * waits for the payer to confirm two small deposits (requires_action, verify_with_microdeposits), as Stripe's test account
+ * 000123456789 does; refused on an intent that allows instant verification only.
  */
-export type FakeMethodBehaviour = 'ok' | 'decline' | 'auth' | 'bank' | 'insufficient' | 'lost'
+export type FakeMethodBehaviour = 'ok' | 'decline' | 'auth' | 'bank' | 'insufficient' | 'lost' | 'microdeposits'
 
 export interface FakeStripeOptions {
   webhookSecret?: string
@@ -55,6 +57,7 @@ const fail = (status: number, body: unknown) => Response.json(body, { status })
 const missing = (what: string, id: string) => fail(404, { error: { type: 'invalid_request_error', code: 'resource_missing', message: `No such ${what}: '${id}'` } })
 const nowSec = () => Math.floor(Date.now() / 1000)
 const cardFee = (amount: number) => Math.ceil(amount * 0.029) + 30
+const isBank = (behaviour: FakeMethodBehaviour | undefined) => behaviour === 'bank' || behaviour === 'microdeposits'
 const bankFee = (amount: number) => Math.min(Math.ceil(amount * 0.008), 500)
 
 export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallback }: FakeStripeOptions = {}) {
@@ -67,6 +70,8 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
   const setupIntents = new Map<string, StripeSetupIntent>()
   /** PaymentIntents made directly (saved-method charges and on-session payments). */
   const paymentIntents = new Map<string, StripePaymentIntent>()
+  /** How each of those may verify a bank account (payment_method_options), Stripe's default automatic when not given. */
+  const verification = new Map<string, string>()
   const endpoints = new Map<string, StripeWebhookEndpoint>()
   const idempotent = new Map<string, { request: string; status: number; body: unknown }>()
   const calls: Call[] = []
@@ -105,7 +110,7 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
     const m = pmId ? methods.get(pmId) : undefined
     const base = fixture(stripeObjectFixtures.paymentIntentExpanded) as unknown as { latest_charge: Record<string, unknown> }
     const paid = pi.status === 'succeeded'
-    const fee = m?.behaviour === 'bank' ? bankFee(pi.amount) : cardFee(pi.amount)
+    const fee = isBank(m?.behaviour) ? bankFee(pi.amount) : cardFee(pi.amount)
     return {
       ...out,
       payment_method: m ? structuredClone(m.pm) : null,
@@ -121,7 +126,7 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
   }
 
   function makeMethod(customer: string | null, behaviour: FakeMethodBehaviour): StripePaymentMethod {
-    const bank = behaviour === 'bank'
+    const bank = isBank(behaviour)
     const base = fixture(bank ? stripeObjectFixtures.paymentMethodBank : stripeObjectFixtures.paymentMethodCard) as unknown as StripePaymentMethod
     const pm: StripePaymentMethod = { ...base, id: `pm_fake${++n}`, customer, created: nowSec() + n }
     methods.set(pm.id, { pm, behaviour })
@@ -182,6 +187,21 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
       }
       return { status: 402, body: { error: { ...err.error, payment_intent: structuredClone(pi), payment_method: structuredClone(m.pm) } } }
     }
+    if (m.behaviour === 'microdeposits') {
+      // Typed-in bank details: nothing is debited until the payer confirms the deposits (payment_intent.requires_action.json).
+      pi.status = 'requires_action'
+      Object.assign(pi, {
+        next_action: {
+          type: 'verify_with_microdeposits',
+          verify_with_microdeposits: {
+            arrival_date: nowSec() + 2 * 86_400,
+            hosted_verification_url: `https://payments.stripe.com/microdeposit?slug=pacs_test_fake${++n}`,
+            microdeposit_type: 'descriptor_code',
+          },
+        },
+      })
+      return { status: 200, body: structuredClone(pi) }
+    }
     if (m.behaviour === 'bank') {
       // A bank debit has its charge from the start, as Stripe answered (payment-intent-off-session-bank.json).
       pi.status = 'processing'
@@ -195,7 +215,7 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
     pi.amount_received = pi.amount
     pi.latest_charge = `ch_${pi.id}`
     const m = typeof pi.payment_method === 'string' ? methods.get(pi.payment_method) : undefined
-    intents.set(pi.id, { amount: pi.amount, fee: m?.behaviour === 'bank' ? bankFee(pi.amount) : cardFee(pi.amount), metadata: pi.metadata ?? {} })
+    intents.set(pi.id, { amount: pi.amount, fee: isBank(m?.behaviour) ? bankFee(pi.amount) : cardFee(pi.amount), metadata: pi.metadata ?? {} })
   }
 
   const refusedTypes = () => fail(400, fixture(stripeObjectFixtures.errorPaymentMethodTypes))
@@ -258,6 +278,9 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
         created: nowSec(),
         expires_at: Number(params.get('expires_at')),
       }
+      // A bank account's verification is echoed back only when the request named one, as Stripe answers it.
+      const verify = params.get('payment_method_options[us_bank_account][verification_method]')
+      Object.assign(s, { payment_method_options: verify ? { us_bank_account: { financial_connections: { permissions: ['payment_method'], prefetch: [] }, verification_method: verify } } : {} })
       const amount = s.amount_total ?? 0
       const customer = params.get('customer')
       if (customer && params.has('customer_email')) return fail(400, { error: { type: 'invalid_request_error', message: 'You may only specify one of these parameters: customer, customer_email.' } })
@@ -317,6 +340,7 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
       if (params.has('payment_method_types[0]')) return refusedTypes()
       const pi = newIntent(params)
       paymentIntents.set(pi.id, pi)
+      verification.set(pi.id, params.get('payment_method_options[us_bank_account][verification_method]') ?? 'automatic')
       if (params.get('confirm') !== 'true') return remember(pi)
       const pm = params.get('payment_method') ?? ''
       const res = confirmWith(pi, pm)
@@ -437,7 +461,13 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
   const intentEvent = (pi: StripePaymentIntent, eventId?: string) =>
     webhook(
       stripeEvent(
-        pi.status === 'succeeded' ? 'payment_intent.succeeded' : pi.status === 'processing' ? 'payment_intent.processing' : 'payment_intent.payment_failed',
+        pi.status === 'succeeded'
+          ? 'payment_intent.succeeded'
+          : pi.status === 'processing'
+            ? 'payment_intent.processing'
+            : pi.status === 'requires_action'
+              ? 'payment_intent.requires_action'
+              : 'payment_intent.payment_failed',
         structuredClone(pi) as unknown as Record<string, unknown>,
         eventId,
       ),
@@ -501,10 +531,21 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
     /**
      * The buyer pays. A card is paid at once (checkout.session.completed, paid); a bank account is
      * accepted now and paid days later (completed unpaid, then async_payment_succeeded). Returns the webhook.
+     * A bank session paid with behaviour 'microdeposits' (not saving) is complete and unpaid with its PaymentIntent waiting
+     * for the payer to confirm two small deposits, as test mode's typed-in account did; a session verified instantly refuses it.
      */
     async pay(id: string, o: { eventId?: string; /** How the method a saving session keeps behaves when charged later. */ behaviour?: FakeMethodBehaviour } = {}) {
       const x = session(id)
       const ach = x.method === 'us_bank_account'
+      if (ach && !x.saves && o.behaviour === 'microdeposits') {
+        const options = (x.s as StripeSession & { payment_method_options?: { us_bank_account?: { verification_method?: string } } }).payment_method_options
+        if (options?.us_bank_account?.verification_method !== 'automatic') throw new Error(`fakeStripe: session ${id} takes instantly verified bank accounts only, so typed-in details are refused`)
+        const pi = newIntent(new URLSearchParams({ amount: String(x.s.amount_total ?? 0), 'metadata[app]': x.s.metadata?.app ?? '', 'metadata[checkoutId]': x.s.metadata?.checkoutId ?? '' }))
+        paymentIntents.set(pi.id, pi)
+        confirmWith(pi, makeMethod(null, 'microdeposits').id)
+        Object.assign(x.s, { status: 'complete', payment_status: 'unpaid', payment_intent: pi.id })
+        return await webhook(stripeEvent('checkout.session.completed-ach', { ...x.s }, o.eventId))
+      }
       x.s.status = 'complete'
       // A finished session knows the buyer's name, as checkout.session.completed carries it.
       const shown = x.s as StripeSession & { customer_details?: Record<string, unknown> | null }
@@ -589,10 +630,40 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
      */
     async confirm(id: string, behaviour: FakeMethodBehaviour = 'ok', o: { eventId?: string } = {}) {
       const pi = intent(id)
+      if (behaviour === 'microdeposits' && verification.get(id) === 'instant')
+        throw new Error(`fakeStripe: PaymentIntent ${id} takes instantly verified bank accounts only, so typed-in details are refused`)
       // Only setup_future_usage leaves the method on the Customer, as at Stripe.
       const pm = makeMethod(typeof pi.customer === 'string' && pi.setup_future_usage ? pi.customer : null, behaviour)
       confirmWith(pi, pm.id)
       return await intentEvent(pi, o.eventId)
+    },
+    /** The payer confirms the two small deposits: the payment goes on its way (payment_intent.processing). */
+    async verifyMicrodeposits(id: string) {
+      const pi = intent(id)
+      if (pi.status !== 'requires_action') throw new Error(`fakeStripe: PaymentIntent ${id} isn’t waiting for micro-deposits`)
+      Object.assign(pi, { status: 'processing', next_action: null, latest_charge: `ch_${pi.id}` })
+      return await intentEvent(pi)
+    },
+    /**
+     * Stripe gives up on the deposits (10 days, Stripe's test code SM44DD): the payment asks for a payment method again,
+     * with payment_intent.payment_failed, as test mode answered. canceled: the payment is canceled instead (no webhook returned).
+     */
+    async microdepositsExpire(id: string, how: 'timeout' | 'canceled' = 'timeout') {
+      const pi = intent(id)
+      if (how === 'canceled') {
+        Object.assign(pi, { status: 'canceled', next_action: null, canceled_at: nowSec() })
+        return null
+      }
+      Object.assign(pi, {
+        status: 'requires_payment_method',
+        next_action: null,
+        payment_method: null,
+        last_payment_error: {
+          code: 'payment_intent_payment_attempt_expired',
+          message: 'Microdeposit verification for this PaymentIntent has timed out. Customer has not verified their bank account within the required 10 day period.',
+        },
+      })
+      return await intentEvent(pi)
     },
     /** The webhook for where a PaymentIntent stands now (e.g. a redelivery). */
     intentEvent: (id: string, eventId?: string) => intentEvent(intent(id), eventId),

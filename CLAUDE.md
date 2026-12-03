@@ -44,7 +44,7 @@ the v0.2 plan ("own all payment paths, bids included").
 - One schedule per thing: `src/component/scheduleHelpers.ts` `scheduleForThing`, used by `schedules.create`, `checkouts.createForRef`
   and `paidElsewhere`; declines and their codes: `src/core/declines.ts` (`declineOf`, `stripeDecline`)
 - The sweep's scans: `checkouts.due` (waiting checkouts), `offSessionDue` (off-session charges by last try), `processingDue`
-  (payments on their way, every six hours); a schedule the worker can't charge: `schedules.chargeNotMade` (`schedule_error`)
+  (payments on their way and those waiting on micro-deposits, `verifying`, every six hours; neither ever expires); a schedule the worker can't charge: `schedules.chargeNotMade` (`schedule_error`)
 - Fakes: `src/testing/fake{Stripe,Paypal}.ts`; every route they answer and every webhook they make has a line in
   `src/testing/contract.test.ts` (`drift` in `src/testing/drift.ts`)
 
