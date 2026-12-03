@@ -11,7 +11,16 @@ import { findIntent, settleIntent } from './saved.js'
 const ref = v.object({ type: v.string(), id: v.string() })
 /** Passed to the app's authorize query as it came (ed-schedule: a session token). Apps on Convex auth leave it out. */
 const auth = v.optional(v.any())
-const listStatus = v.union(v.literal('created'), v.literal('pending'), v.literal('processing'), v.literal('paid'), v.literal('failed'), v.literal('abandoned'), v.literal('refund_needed'))
+const listStatus = v.union(
+  v.literal('created'),
+  v.literal('pending'),
+  v.literal('verifying'),
+  v.literal('processing'),
+  v.literal('paid'),
+  v.literal('failed'),
+  v.literal('abandoned'),
+  v.literal('refund_needed'),
+)
 
 export interface AdminApiOptions {
   /** Sending a refund doesn't need a separate approval (an app with one admin role). Default false. */

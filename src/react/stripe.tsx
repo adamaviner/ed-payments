@@ -14,6 +14,7 @@ import { ConvexError } from 'convex/values'
 import { type ReactNode, type RefObject, useRef, useState } from 'react'
 import { useReportBusy, useReportLoad, type Load } from './embedded.js'
 import { payerMessage } from './errors.js'
+import type { BankVerification } from '../core/savedMethods.js'
 import { navigateTo, useLatest, useOneAtATime } from './hooks.js'
 import {
   billingFor,
@@ -342,6 +343,8 @@ export interface StripeOnPagePaymentProps {
    * so under the fields. Must match what start makes; changing it updates the form in place, keeping what the payer typed.
    */
   saveForLater?: boolean
+  /** As the start's bankVerification (the form and the PaymentIntent must agree): microdeposits lets a payer type a bank account in. */
+  bankVerification?: BankVerification
   /**
    * The payer's name and email from the app's own form: Stripe's fields don't ask for them again, Link's email box has the
    * email (and its mobile number box the phone, if given), and they go on the payment method when it is confirmed. Without it Stripe asks for what a method needs (a bank
@@ -410,6 +413,7 @@ export function StripeOnPagePayment({
   amountCents,
   methods,
   saveForLater,
+  bankVerification,
   payer,
   start,
   submitLabel,
@@ -427,7 +431,7 @@ export function StripeOnPagePayment({
   const { busy, error, press } = usePress('The payment couldn’t be started. Please try again.', () => paidRef.current)
   const element = usePaymentElement({
     publishableKey,
-    options: onPagePaymentElementsOptions(amountCents, { saveForLater, methods }),
+    options: onPagePaymentElementsOptions(amountCents, { saveForLater, methods, bankVerification }),
     appearance,
     element: elementOptionsFor(payer, link),
     payer,

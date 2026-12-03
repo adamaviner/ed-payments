@@ -18,6 +18,7 @@ import sDisputeClosed from './fixtures/stripe/charge.dispute.closed.json' with {
 import sPiSucceeded from './fixtures/stripe/payment_intent.succeeded.json' with { type: 'json' }
 import sPiProcessing from './fixtures/stripe/payment_intent.processing.json' with { type: 'json' }
 import sPiFailed from './fixtures/stripe/payment_intent.payment_failed.json' with { type: 'json' }
+import sPiRequiresAction from './fixtures/stripe/payment_intent.requires_action.json' with { type: 'json' }
 import sPmDetached from './fixtures/stripe/payment_method.detached.json' with { type: 'json' }
 import sCustomer from './fixtures/stripe/customer.json' with { type: 'json' }
 import sPmCard from './fixtures/stripe/payment-method-card.json' with { type: 'json' }
@@ -96,6 +97,7 @@ export const stripeEventFixtures = {
   'payment_intent.succeeded': sPiSucceeded,
   'payment_intent.processing': sPiProcessing,
   'payment_intent.payment_failed': sPiFailed,
+  'payment_intent.requires_action': sPiRequiresAction,
   'payment_method.detached': sPmDetached,
 }
 

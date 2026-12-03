@@ -6,12 +6,22 @@ export const method = v.union(v.literal('card'), v.literal('ach'), v.literal('pa
 
 /**
  * created: the row exists, the processor hasn't been asked yet. pending: the buyer was sent to the
- * processor. processing: paid by bank transfer, the money not arrived yet. paid: the host recorded
+ * processor. verifying: a bank account typed in by hand, waiting (up to 10 days) for the payer to confirm two small
+ * deposits; nothing is debited until they do. processing: paid by bank transfer, the money not arrived yet. paid: the host recorded
  * the sale. failed: the processor said no. abandoned: expired with nothing paid. refund_needed: the
  * money arrived but the host refused the sale (or the amount was wrong), so it is owed back.
  * "Partly refunded" and "refunded" are read from refundedCents, not statuses.
  */
-export const checkoutStatus = v.union(v.literal('created'), v.literal('pending'), v.literal('processing'), v.literal('paid'), v.literal('failed'), v.literal('abandoned'), v.literal('refund_needed'))
+export const checkoutStatus = v.union(
+  v.literal('created'),
+  v.literal('pending'),
+  v.literal('verifying'),
+  v.literal('processing'),
+  v.literal('paid'),
+  v.literal('failed'),
+  v.literal('abandoned'),
+  v.literal('refund_needed'),
+)
 
 /** What a checkout is for in the app, e.g. { type: 'offering', id }. Ids are strings: the component can't name the app's tables. */
 export const ref = v.object({ type: v.string(), id: v.string() })
@@ -26,6 +36,7 @@ export const callbacks = v.object({
   onRefundNeeded: v.optional(v.string()),
   onDispute: v.optional(v.string()),
   onProcessing: v.optional(v.string()),
+  onVerifying: v.optional(v.string()),
 })
 
 /** hosted: Stripe Checkout or PayPal. offSession: a saved method charged with nobody present. onSession: the buyer pays on the app's page. onPage: a new payment made at the buyer's press on the app's own form. Unset on rows from v0.1: hosted. */
@@ -119,6 +130,10 @@ export default defineSchema({
     processorCheckoutId: v.optional(v.string()),
     /** Stripe's PaymentIntent id, or PayPal's capture id: what refunds and disputes point at. */
     paymentRef: v.optional(v.string()),
+    /** A Stripe bank payment the app let fall back to micro-deposits (start's bankVerification); unset: instant only. */
+    bankVerification: v.optional(v.literal('microdeposits')),
+    /** verifying: Stripe's page where the payer confirms the deposits, when they arrive, and when Stripe gives up (ms). */
+    verification: v.optional(v.object({ url: v.string(), arrivesAt: v.number(), deadline: v.number() })),
     paidCents: v.optional(v.number()),
     refundedCents: v.number(),
     /** What the processor actually kept, when it says. */

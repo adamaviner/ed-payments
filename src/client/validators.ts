@@ -40,7 +40,8 @@ export function callbackArgs<C extends GenericValidator>(context: C) {
     /**
      * failed: the processor said no (a declined capture or card, a bounced bank debit), or a person gave
      * up on a charge. declined: the bank refused the method. wasProcessing: a bank payment that had been
-     * accepted bounced.
+     * accepted bounced. A payment that waited on micro-deposits fails with declineCode 'verification_expired'
+     * (the payer didn't confirm them in time, or Stripe stopped waiting).
      */
     failed: {
       ...b,
@@ -88,6 +89,13 @@ export function callbackArgs<C extends GenericValidator>(context: C) {
     },
     /** processing: a bank payment was accepted and the money is on its way (days); paid or failed follows. */
     processing: { ...b, paymentRef: v.union(v.string(), v.null()), /** What was asked, as on paid. */ amountCents: v.number() },
+    /**
+     * verifying: a bank payment started with bankVerification 'microdeposits' whose payer typed the account in, so nothing
+     * is debited until they confirm two small deposits on Stripe's page (verifyUrl; Stripe emails them the link). arrivesAt:
+     * when the deposits arrive; deadline: when Stripe gives up (10 days from the press), after which failed comes with
+     * declineCode 'verification_expired'. processing (then paid) follows once they confirm.
+     */
+    verifying: { ...b, paymentRef: v.string(), amountCents: v.number(), verifyUrl: v.string(), arrivesAt: v.number(), deadline: v.number() },
     /** issues: the nightly digest of new issues (differences from the processors, disputes, charges with an unknown outcome). */
     issues: { issues: v.array(issueArg) },
   }
@@ -172,6 +180,7 @@ export const refundedArgs = anyArgs.refunded
 export const refundNeededArgs = anyArgs.refundNeeded
 export const disputeArgs = anyArgs.dispute
 export const processingArgs = anyArgs.processing
+export const verifyingArgs = anyArgs.verifying
 export const issuesArgs = anyArgs.issues
 
 export const paidReturns = v.union(v.null(), v.object({ refuse: v.string() }))
@@ -185,6 +194,7 @@ export type Refunded<T = unknown> = Args<T, 'refunded'>
 export type RefundNeeded<T = unknown> = Args<T, 'refundNeeded'>
 export type Dispute<T = unknown> = Args<T, 'dispute'>
 export type Processing<T = unknown> = Args<T, 'processing'>
+export type Verifying<T = unknown> = Args<T, 'verifying'>
 export type IssuesDigest = ObjectType<typeof issuesArgs>
 export type ScheduleCharged<T = unknown> = Args<T, 'scheduleCharged'>
 export type ScheduleFailed<T = unknown> = Args<T, 'scheduleFailed'>

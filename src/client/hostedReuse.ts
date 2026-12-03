@@ -2,7 +2,7 @@
 // order PayPal has closed is re-ordered. Split from hosted.ts, which starts checkouts.
 import { ConvexError } from 'convex/values'
 import { getOrderOrNull, orderCapture } from '../core/paypal.js'
-import { stripe } from '../core/stripe.js'
+import { VERIFYING_SENTENCE, stripe } from '../core/stripe.js'
 import { ProcessorError, type Method, type Payer, type Processor, type Ref } from '../core/types.js'
 import type { Checkout, CheckoutStatus, NewRef, OnPagePayment, Payments, RunActionCtx, StartArgs } from './index.js'
 import { REUSABLE_INTENT, settleIntent } from './saved.js'
@@ -10,7 +10,7 @@ import { createPaypalOrder, paypalPayment, startPaypal, startStripe } from './ho
 import { cancel } from './hostedReturn.js'
 import { orderPaid, settlePaypalOrder } from './hostedSettle.js'
 import { anchorDayOf } from '../core/schedule.js'
-import { cleanPayer, serverErrorText } from './util.js'
+import { cleanPayer, refuse, serverErrorText } from './util.js'
 import { sameValue } from '../core/values.js'
 
 /** A new PayPal order for an on-page checkout, under the same checkout: no new start is counted. Returns its id, or null when the checkout has moved on. */
@@ -51,9 +51,16 @@ export async function resolveRef<A extends { ref: Ref | NewRef; purpose: string;
   return same ? { ...a, ref: c.ref } : { ...a, ref: { type, id: prefix + crypto.randomUUID() }, replaces: undefined }
 }
 
-export const PAID_SENTENCE = { paid: 'This is already paid.', processing: 'A payment for this is already on its way.' } as const
+const PAID_SENTENCE = { paid: 'This is already paid.', processing: 'A payment for this is already on its way.', verifying: VERIFYING_SENTENCE } as const
 
-const paidSentence = (status: CheckoutStatus) => (status === 'paid' || status === 'refund_needed' ? PAID_SENTENCE.paid : status === 'processing' ? PAID_SENTENCE.processing : null)
+/**
+ * @internal Refuses a start for a thing paid, on its way, or waiting for its payer to confirm micro-deposits. The last
+ * carries code 'verifying' beside its sentence, so an app can word it its own way.
+ */
+export function refusePaid(status: keyof typeof PAID_SENTENCE): never {
+  if (status === 'verifying') refuse(PAID_SENTENCE.verifying, { code: 'verifying' })
+  throw new ConvexError(PAID_SENTENCE[status])
+}
 
 /**
  * @internal The payer pressed again (start or startScheduleCheckout with replaces). Counted against
@@ -83,6 +90,7 @@ export async function reuseOrClose(
     ui?: StartArgs<unknown>['ui']
     limitKey?: string
     schedule: { owner: Ref; anchorDay?: number } | null
+    bankVerification?: StartArgs<unknown>['bankVerification']
   },
 ): Promise<{ checkoutId: string; onPage: OnPagePayment; scheduleId: string | null } | null> {
   if (replaces.length > 255) return null
@@ -102,8 +110,8 @@ export async function reuseOrClose(
 
 async function reuseOrCloseChecked(p: Payments, ctx: RunActionCtx, c: Checkout, want: Parameters<typeof reuseOrClose>[3]) {
   const refuse = (status: CheckoutStatus) => {
-    const sentence = paidSentence(status)
-    if (sentence) throw new ConvexError(sentence)
+    if (status === 'paid' || status === 'refund_needed') refusePaid('paid')
+    if (status === 'processing' || status === 'verifying') refusePaid(status)
   }
   refuse(c.status)
   // Another payment of the attempt came first (closing this one): the next press is told so, not given a payment to be owed back.
@@ -130,6 +138,7 @@ async function reuseOrCloseChecked(p: Payments, ctx: RunActionCtx, c: Checkout, 
     c.payer.email === payer.email &&
     c.payer.name === payer.name &&
     c.returnUrl === p.url(want.returnPath) &&
+    c.bankVerification === (want.bankVerification === 'microdeposits' && want.method === 'ach' && want.processor === 'stripe' && !want.schedule ? 'microdeposits' : 'instant') &&
     sameValue(c.context, want.context ?? null) &&
     c.expiresAt > Date.now() + REUSE_MARGIN_MS
   if (same) {

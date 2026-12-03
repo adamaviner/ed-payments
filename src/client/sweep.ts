@@ -15,7 +15,10 @@ import { capturePaypal, settlePaypalOrder, settleStripeSession } from './hostedS
 const PAYPAL_LOOK_AFTER_MS = 5 * 60_000
 /** A refund still sending after this long is checked with the processor. */
 const REFUND_STUCK_MS = 10 * 60_000
-/** How often a payment on its way (processing) is read again from the processor, in case its final webhook was lost. */
+/**
+ * How often a payment on its way (processing), or one waiting for its payer to confirm micro-deposits (verifying), is read
+ * again from the processor: a final webhook may be lost, and Stripe names none for deposits it stopped waiting for.
+ */
 const PROCESSING_RECHECK_MS = 6 * 60 * 60_000
 
 /** See Payments.sweep. */
@@ -59,10 +62,10 @@ export async function sweep(p: Payments, ctx: RunActionCtx & { scheduler: Schedu
       out.checked++
       await recheckProcessing(p, ctx, c)
       const after = (await ctx.runQuery(p.component.checkouts.get, { id: c.id }))?.status
-      if (after && after !== 'processing') out.settled++
+      if (after && after !== c.status) out.settled++
     } catch (err) {
       out.errors++
-      console.error(`payments: reading processing checkout ${c.id} again failed: ${serverErrorText(err)}`)
+      console.error(`payments: reading ${c.status} checkout ${c.id} again failed: ${serverErrorText(err)}`)
     }
   }
   for (const r of await ctx.runQuery(p.component.refunds.stuck, { before: now - REFUND_STUCK_MS, limit: 50 })) {
@@ -117,7 +120,11 @@ async function sweepOne(p: Payments, ctx: RunActionCtx, c: Checkout, expired: bo
   return await abandon()
 }
 
-/** A payment on its way, read again from its processor and settled through the same status-guarded paths as its webhooks. */
+/**
+ * A payment on its way, or waiting on micro-deposits, read again from its processor and settled through the same
+ * status-guarded paths as its webhooks. A verifying one back to needing a method, or canceled, has run out (the
+ * component fails it as verification_expired).
+ */
 async function recheckProcessing(p: Payments, ctx: RunActionCtx & { scheduler: Scheduler }, c: Checkout) {
   const id = c.processorCheckoutId
   if (!id) return

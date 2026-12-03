@@ -34,6 +34,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
@@ -52,6 +53,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
@@ -67,6 +69,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           amountCents: number;
           app: string;
+          bankVerification: "instant" | "microdeposits";
           cancelUrl: string;
           chargeAttempts: number;
           chargeKey: string | null;
@@ -101,12 +104,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
             | "abandoned"
             | "refund_needed";
           stripeCustomerId: string | null;
+          verification: {
+            arrivesAt: number;
+            deadline: number;
+            url: string;
+          } | null;
         } | null,
         Name
       >;
@@ -117,6 +126,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           amountCents: number;
           app: string;
+          bankVerification: "instant" | "microdeposits";
           cancelUrl: string;
           chargeAttempts: number;
           chargeKey: string | null;
@@ -151,12 +161,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
             | "abandoned"
             | "refund_needed";
           stripeCustomerId: string | null;
+          verification: {
+            arrivesAt: number;
+            deadline: number;
+            url: string;
+          } | null;
         } | null,
         Name
       >;
@@ -167,6 +183,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           amountCents: number;
           app: string;
+          bankVerification: "instant" | "microdeposits";
           cancelUrl: string;
           chargeAttempts: number;
           chargeKey: string | null;
@@ -201,12 +218,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
             | "abandoned"
             | "refund_needed";
           stripeCustomerId: string | null;
+          verification: {
+            arrivesAt: number;
+            deadline: number;
+            url: string;
+          } | null;
         } | null,
         Name
       >;
@@ -217,6 +240,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           amountCents: number;
           app: string;
+          bankVerification: "instant" | "microdeposits";
           cancelUrl: string;
           chargeAttempts: number;
           chargeKey: string | null;
@@ -251,12 +275,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
             | "abandoned"
             | "refund_needed";
           stripeCustomerId: string | null;
+          verification: {
+            arrivesAt: number;
+            deadline: number;
+            url: string;
+          } | null;
         } | null,
         Name
       >;
@@ -267,6 +297,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{
           amountCents: number;
           app: string;
+          bankVerification: "instant" | "microdeposits";
           cancelUrl: string;
           chargeAttempts: number;
           chargeKey: string | null;
@@ -301,12 +332,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
             | "abandoned"
             | "refund_needed";
           stripeCustomerId: string | null;
+          verification: {
+            arrivesAt: number;
+            deadline: number;
+            url: string;
+          } | null;
         }>,
         Name
       >;
@@ -332,6 +369,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           page: Array<{
             amountCents: number;
             app: string;
+            bankVerification: "instant" | "microdeposits";
             cancelUrl: string;
             chargeAttempts: number;
             chargeKey: string | null;
@@ -366,12 +404,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
               | "abandoned"
               | "refund_needed";
             stripeCustomerId: string | null;
+            verification: {
+              arrivesAt: number;
+              deadline: number;
+              url: string;
+            } | null;
           }>;
           pageStatus?: "SplitRecommended" | "SplitRequired" | null;
           splitCursor?: string | null;
@@ -393,6 +437,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
@@ -405,6 +450,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           page: Array<{
             amountCents: number;
             app: string;
+            bankVerification: "instant" | "microdeposits";
             cancelUrl: string;
             chargeAttempts: number;
             chargeKey: string | null;
@@ -439,12 +485,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
               | "abandoned"
               | "refund_needed";
             stripeCustomerId: string | null;
+            verification: {
+              arrivesAt: number;
+              deadline: number;
+              url: string;
+            } | null;
           }>;
           pageStatus?: "SplitRecommended" | "SplitRequired" | null;
           splitCursor?: string | null;
@@ -469,6 +521,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
@@ -494,6 +547,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
@@ -508,6 +562,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           amountCents: number;
           app: string;
+          bankVerification?: "microdeposits";
           callbacks: {
             onDispute?: string;
             onFailed?: string;
@@ -515,6 +570,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             onProcessing?: string;
             onRefundNeeded?: string;
             onRefunded?: string;
+            onVerifying?: string;
           };
           cancelUrl: string;
           chargeKey?: string;
@@ -550,6 +606,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           amountCents: number;
           app: string;
+          bankVerification?: "microdeposits";
           callbacks: {
             onDispute?: string;
             onFailed?: string;
@@ -557,6 +614,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             onProcessing?: string;
             onRefundNeeded?: string;
             onRefunded?: string;
+            onVerifying?: string;
           };
           cancelUrl: string;
           chargeKey?: string;
@@ -607,6 +665,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           page: Array<{
             amountCents: number;
             app: string;
+            bankVerification: "instant" | "microdeposits";
             cancelUrl: string;
             chargeAttempts: number;
             chargeKey: string | null;
@@ -641,12 +700,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
               | "abandoned"
               | "refund_needed";
             stripeCustomerId: string | null;
+            verification: {
+              arrivesAt: number;
+              deadline: number;
+              url: string;
+            } | null;
           }>;
           pageStatus?: "SplitRecommended" | "SplitRequired" | null;
           splitCursor?: string | null;
@@ -659,6 +724,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           amountCents: number;
           app: string;
+          bankVerification?: "microdeposits";
           callbacks: {
             onDispute?: string;
             onFailed?: string;
@@ -666,6 +732,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             onProcessing?: string;
             onRefundNeeded?: string;
             onRefunded?: string;
+            onVerifying?: string;
           };
           cancelUrl: string;
           chargeKey?: string;
@@ -693,7 +760,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           schedulePeriod?: string;
           stripeCustomerId?: string;
         },
-        { created: boolean; id: string } | { paid: "paid" | "processing" },
+        | { created: boolean; id: string }
+        | { paid: "paid" | "processing" | "verifying" },
         Name
       >;
       due: FunctionReference<
@@ -703,6 +771,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{
           amountCents: number;
           app: string;
+          bankVerification: "instant" | "microdeposits";
           cancelUrl: string;
           chargeAttempts: number;
           chargeKey: string | null;
@@ -737,12 +806,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
             | "abandoned"
             | "refund_needed";
           stripeCustomerId: string | null;
+          verification: {
+            arrivesAt: number;
+            deadline: number;
+            url: string;
+          } | null;
         }>,
         Name
       >;
@@ -760,6 +835,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           amountCents: number;
           app: string;
+          bankVerification: "instant" | "microdeposits";
           cancelUrl: string;
           chargeAttempts: number;
           chargeKey: string | null;
@@ -794,12 +870,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
             | "abandoned"
             | "refund_needed";
           stripeCustomerId: string | null;
+          verification: {
+            arrivesAt: number;
+            deadline: number;
+            url: string;
+          } | null;
         } | null,
         Name
       >;
@@ -829,6 +911,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           page: Array<{
             amountCents: number;
             app: string;
+            bankVerification: "instant" | "microdeposits";
             cancelUrl: string;
             chargeAttempts: number;
             chargeKey: string | null;
@@ -863,12 +946,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
               | "abandoned"
               | "refund_needed";
             stripeCustomerId: string | null;
+            verification: {
+              arrivesAt: number;
+              deadline: number;
+              url: string;
+            } | null;
           }>;
           pageStatus?: "SplitRecommended" | "SplitRequired" | null;
           splitCursor?: string | null;
@@ -890,6 +979,32 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
+              | "processing"
+              | "paid"
+              | "failed"
+              | "abandoned"
+              | "refund_needed";
+          },
+        Name
+      >;
+      markVerifying: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          arrivesAt: number;
+          id: string;
+          now: number;
+          paymentRef: string;
+          url: string;
+        },
+        | { outcome: "verifying" }
+        | {
+            outcome: "already_handled";
+            status:
+              | "created"
+              | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
@@ -933,6 +1048,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{
           amountCents: number;
           app: string;
+          bankVerification: "instant" | "microdeposits";
           cancelUrl: string;
           chargeAttempts: number;
           chargeKey: string | null;
@@ -967,12 +1083,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
             | "abandoned"
             | "refund_needed";
           stripeCustomerId: string | null;
+          verification: {
+            arrivesAt: number;
+            deadline: number;
+            url: string;
+          } | null;
         }>,
         Name
       >;
@@ -983,6 +1105,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{
           amountCents: number;
           app: string;
+          bankVerification: "instant" | "microdeposits";
           cancelUrl: string;
           chargeAttempts: number;
           chargeKey: string | null;
@@ -1017,12 +1140,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
             | "abandoned"
             | "refund_needed";
           stripeCustomerId: string | null;
+          verification: {
+            arrivesAt: number;
+            deadline: number;
+            url: string;
+          } | null;
         }>,
         Name
       >;
@@ -1053,6 +1182,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           page: Array<{
             amountCents: number;
             app: string;
+            bankVerification: "instant" | "microdeposits";
             cancelUrl: string;
             chargeAttempts: number;
             chargeKey: string | null;
@@ -1087,12 +1217,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
               | "abandoned"
               | "refund_needed";
             stripeCustomerId: string | null;
+            verification: {
+              arrivesAt: number;
+              deadline: number;
+              url: string;
+            } | null;
           }>;
           pageStatus?: "SplitRecommended" | "SplitRequired" | null;
           splitCursor?: string | null;
@@ -1123,6 +1259,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
@@ -1138,6 +1275,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{
           amountCents: number;
           app: string;
+          bankVerification: "instant" | "microdeposits";
           cancelUrl: string;
           chargeAttempts: number;
           chargeKey: string | null;
@@ -1172,12 +1310,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           status:
             | "created"
             | "pending"
+            | "verifying"
             | "processing"
             | "paid"
             | "failed"
             | "abandoned"
             | "refund_needed";
           stripeCustomerId: string | null;
+          verification: {
+            arrivesAt: number;
+            deadline: number;
+            url: string;
+          } | null;
         }>,
         Name
       >;
@@ -1206,6 +1350,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"
@@ -1233,6 +1378,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             status:
               | "created"
               | "pending"
+              | "verifying"
               | "processing"
               | "paid"
               | "failed"

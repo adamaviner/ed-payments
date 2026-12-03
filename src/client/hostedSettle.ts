@@ -1,7 +1,7 @@
 // Settling a hosted checkout from what the processor says (webhook, return page, sweep): a Stripe session, a PayPal order,
 // the schedule's saved method, capturing an approved order. Split from hosted.ts, which starts checkouts.
 import { RECURRING_USAGE_PATTERN, orderMethod, captureFee, getOrderOrNull, moneyCents, orderCapture, orderVault, orderVaultWaiting, paypal, type PaypalOrder } from '../core/paypal.js'
-import { intentState, paymentIntentId, savedMethodKind, savedMethodLabel, sessionState, stripe, stripeFee, type StripeSession } from '../core/stripe.js'
+import { intentState, microdepositsOf, paymentIntentId, savedMethodKind, savedMethodLabel, sessionState, stripe, stripeFee, type StripeSession } from '../core/stripe.js'
 import { stripeDecline } from '../core/declines.js'
 import { ProcessorError, type Method } from '../core/types.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
@@ -33,6 +33,9 @@ export async function settleStripeSession(p: Payments, ctx: RunActionCtx, checko
     // arrive late: the PaymentIntent, read now, tells them apart.
     const fresh = await stripe.retrievePaymentIntent(p.stripeKeys(), pi, { fetch: p.fetch })
     const now = intentState(fresh)
+    // Complete and unpaid also while a bank account typed in at Checkout waits for its payer to confirm two small deposits.
+    const deposits = microdepositsOf(fresh)
+    if (deposits) return await ctx.runMutation(p.component.checkouts.markVerifying, { id: checkoutId, paymentRef: pi, url: deposits.url, arrivesAt: deposits.arrivesAt, now: Date.now() })
     if (now === 'paid') {
       const settled = await stripe.retrieveSession(p.stripeKeys(), s.id, { fetch: p.fetch })
       if (sessionState(settled) === 'paid') return await settleStripeSession(p, ctx, checkoutId, settled)

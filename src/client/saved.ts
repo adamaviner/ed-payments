@@ -5,7 +5,7 @@
 // webhooks, refunds, disputes and the nightly comparison treat them the same way.
 import type { Scheduler } from 'convex/server'
 import { ConvexError } from 'convex/values'
-import { customerOf, intentState, savedMethodKind, savedMethodLabel, stripe, stripeFee, stripeMethodType, type StripePaymentIntent, type StripePaymentMethod } from '../core/stripe.js'
+import { customerOf, intentState, microdepositsOf, savedMethodKind, savedMethodLabel, stripe, stripeFee, stripeMethodType, type StripePaymentIntent, type StripePaymentMethod } from '../core/stripe.js'
 import { getOrderOrNull, paypal, paypalTokenOf } from '../core/paypal.js'
 import { ProcessorError, tagFor, type Payer, type Processor, type Ref, type SavedMethodKind } from '../core/types.js'
 import { METHOD_REMOVED, declineOf, stripeDecline } from '../core/declines.js'
@@ -177,11 +177,17 @@ async function full(p: Payments, pi: StripePaymentIntent): Promise<StripePayment
 
 /**
  * Records what a PaymentIntent says, when it says something final enough: paid (the amount is checked
- * against the checkout by the component), or processing. Returns false when it is still open,
- * waiting for the buyer, canceled or odd, for the caller to decide.
+ * against the checkout by the component), processing, or waiting for its payer to confirm micro-deposits
+ * (verifying: never canceled or expired here). Returns false when it is still open, waiting for the buyer
+ * otherwise, canceled or odd, for the caller to decide.
  */
 export async function settleIntent(p: Payments, ctx: RunActionCtx, c: Checkout, given: StripePaymentIntent): Promise<boolean> {
   const state = intentState(given)
+  const deposits = microdepositsOf(given)
+  if (deposits) {
+    await ctx.runMutation(p.component.checkouts.markVerifying, { id: c.id, paymentRef: given.id, url: deposits.url, arrivesAt: deposits.arrivesAt, now: Date.now() })
+    return true
+  }
   if (state !== 'paid' && state !== 'processing') return false
   const pi = await full(p, given)
   // A schedule's first payment made on the page: the method it saved becomes the schedule's before settling starts it.
@@ -485,8 +491,8 @@ export async function retryWithPaypal(
 }
 
 /**
- * A payment_intent.* webhook for an off- or on-session checkout. succeeded and processing settle (from
- * a fresh read of the PaymentIntent). payment_failed: an accepted bank payment that bounced, or an
+ * A payment_intent.* webhook for an off- or on-session checkout. succeeded, processing and requires_action
+ * (micro-deposits) settle (from a fresh read of the PaymentIntent). payment_failed: an accepted bank payment that bounced, or an
  * off-session charge declined, fails the checkout; on the app's page the buyer may simply try again,
  * so there it is only noted.
  */
@@ -504,13 +510,15 @@ export async function onIntentEvent(p: Payments, ctx: RunActionCtx, type: string
     console.warn(`payments: PaymentIntent ${pi.id} isn’t checkout ${c.id}’s (${c.processorCheckoutId})`)
     return 'ignored'
   }
-  if (type === 'payment_intent.succeeded' || type === 'payment_intent.processing') {
+  if (type === 'payment_intent.succeeded' || type === 'payment_intent.processing' || type === 'payment_intent.requires_action') {
+    // requires_action is also a card asking the payer to authenticate on the page: only micro-deposits are recorded.
     const fresh = await stripe.paymentIntentWithMethod(p.stripeKeys(), pi.id, { fetch: p.fetch })
     await settleIntent(p, ctx, c, fresh)
     return 'handled'
   }
   const reason = pi.last_payment_error?.message ?? (c.status === 'processing' ? 'The bank payment failed.' : 'The payment was declined.')
-  if (c.status === 'processing' || c.kind === 'offSession') {
+  // A payment waiting on micro-deposits has no payer on the page to try again: Stripe gave up on it (the component says why).
+  if (c.status === 'processing' || c.status === 'verifying' || c.kind === 'offSession') {
     await ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason, declined: true, processorCheckoutId: pi.id, ...stripeDecline(pi.last_payment_error), now: Date.now() })
   } else {
     await ctx.runMutation(p.component.checkouts.noteError, { id: c.id, error: reason })

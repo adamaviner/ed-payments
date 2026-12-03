@@ -1,7 +1,7 @@
 // What the library's Stripe forms tell Stripe.js: the parts of Stripe.js they use, and the Elements options for each
 // form. The options come from the same constants as the server's intents (core/savedMethods.ts), because Stripe refuses
 // to confirm an intent whose method types or options differ from the form's.
-import { SAVED_METHOD_OPTIONS, SAVED_METHOD_TYPES, stripeMethodType, type SavedMethodType } from '../core/savedMethods.js'
+import { SAVED_METHOD_TYPES, bankAccountOptions, stripeMethodType, type BankAccountOptions, type BankVerification, type SavedMethodType } from '../core/savedMethods.js'
 import type { SavedMethodKind } from '../core/types.js'
 
 /**
@@ -23,7 +23,7 @@ export interface StripeElementsOptions {
   amount?: number
   setupFutureUsage?: 'off_session'
   allowedPaymentMethodTypes: SavedMethodType[]
-  paymentMethodOptions: Partial<typeof SAVED_METHOD_OPTIONS>
+  paymentMethodOptions: { us_bank_account?: BankAccountOptions }
   appearance?: StripeAppearance
 }
 
@@ -86,9 +86,9 @@ export interface Payer {
   phone?: string
 }
 
-/** The method options for these types only, e.g. none for a card alone. */
-const optionsFor = (types: readonly SavedMethodType[]) =>
-  Object.fromEntries(Object.entries(SAVED_METHOD_OPTIONS).filter(([type]) => (types as readonly string[]).includes(type))) as Partial<typeof SAVED_METHOD_OPTIONS>
+/** The method options for these types only, e.g. none for a card alone; a bank account verified as the server's intent is (bankAccountOptions). */
+const optionsFor = (types: readonly SavedMethodType[], verification?: BankVerification, saveForLater?: boolean) =>
+  types.includes('us_bank_account') ? { us_bank_account: bankAccountOptions(verification, saveForLater) } : {}
 
 /**
  * For saving a method of these kinds (all of them when empty), the same as the SetupIntent
@@ -108,10 +108,22 @@ export function retryPaymentElementsOptions(amountCents: number, appearance?: St
 /**
  * For a new payment of amountCents made at the press (payments.start or startScheduleCheckout with ui 'onPage'): the
  * same as the PaymentIntent the library makes for it, a card or a bank account, saved for later on a schedule's first payment.
+ * bankVerification as the start's: microdeposits lets the payer type a bank account in when theirs can't be signed in to.
  */
-export function onPagePaymentElementsOptions(amountCents: number, o: { saveForLater?: boolean; methods?: readonly SavedMethodKind[] } = {}, appearance?: StripeAppearance): StripeElementsOptions {
+export function onPagePaymentElementsOptions(
+  amountCents: number,
+  o: { saveForLater?: boolean; methods?: readonly SavedMethodKind[]; bankVerification?: BankVerification } = {},
+  appearance?: StripeAppearance,
+): StripeElementsOptions {
   const types = o.methods?.length ? o.methods.map(stripeMethodType) : [...SAVED_METHOD_TYPES]
-  const options: StripeElementsOptions = { mode: 'payment', currency: 'usd', amount: amountCents, allowedPaymentMethodTypes: types, paymentMethodOptions: optionsFor(types), appearance }
+  const options: StripeElementsOptions = {
+    mode: 'payment',
+    currency: 'usd',
+    amount: amountCents,
+    allowedPaymentMethodTypes: types,
+    paymentMethodOptions: optionsFor(types, o.bankVerification, o.saveForLater),
+    appearance,
+  }
   return o.saveForLater ? { ...options, setupFutureUsage: 'off_session' } : options
 }
 

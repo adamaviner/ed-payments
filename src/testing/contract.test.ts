@@ -28,6 +28,23 @@ function onSessionHook(hook: RequestInit, name: StripeEventFixture) {
   return [...drift({ ...event, data: { ...event.data, object: {} } }, fixture(stripeEventFixtures[name])), ...drift(event.data.object, fixture(stripeObjectFixtures.paymentIntentOnSession))]
 }
 
+/**
+ * payment_intent.requires_action for an on-session intent waiting on micro-deposits: the event against its fixture, the
+ * intent against the on-session intent it is (the captured one allowed a bank account only, so its options differ, and it
+ * was read with a newer field, invoice, that event fills in from it), and
+ * its next_action against the captured one.
+ */
+function microdepositsHook(hook: RequestInit) {
+  const event = JSON.parse(hook.body as string) as { data: { object: { next_action: unknown; invoice?: unknown } } }
+  const { next_action: nextAction, invoice: _invoice, ...intent } = event.data.object
+  const captured = fixture(stripeEventFixtures['payment_intent.requires_action']) as unknown as { data: { object: { next_action: unknown } } }
+  return [
+    ...drift({ ...event, data: { ...event.data, object: {} } }, fixture(stripeEventFixtures['payment_intent.requires_action'])),
+    ...drift({ ...intent, next_action: null }, fixture(stripeObjectFixtures.paymentIntentOnSession)),
+    ...drift(nextAction, captured.data.object.next_action),
+  ]
+}
+
 /** A list's envelope (object, data, has_more, url) against a real list's, and each item against `item`. */
 async function stripeList(res: Response, item: unknown) {
   const list = (await json(res)) as { data: unknown[] }
@@ -203,6 +220,12 @@ describe('fake Stripe answers in Stripe’s shapes', () => {
     expect(onSessionHook(await stripe.confirm(ach, 'bank'), 'payment_intent.processing')).toEqual([])
     expect(onSessionHook(await stripe.settleBank(ach, false), 'payment_intent.payment_failed')).toEqual([])
     expect(onSessionHook(await stripe.intentEvent(ach), 'payment_intent.payment_failed')).toEqual([])
+    const deposits = await intent()
+    expect(microdepositsHook(await stripe.confirm(deposits, 'microdeposits'))).toEqual([])
+    expect(onSessionHook(await stripe.verifyMicrodeposits(deposits), 'payment_intent.processing')).toEqual([])
+    const timedOut = await intent()
+    await stripe.confirm(timedOut, 'microdeposits')
+    expect(onSessionHook((await stripe.microdepositsExpire(timedOut))!, 'payment_intent.payment_failed')).toEqual([])
     expect(stripeHook(await stripe.detach(stripe.saveMethod(customer.id, 'ok')), 'payment_method.detached')).toEqual([])
 
     const pi = stripe.session(card.id).payment_intent as string

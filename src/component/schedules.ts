@@ -15,6 +15,7 @@ import { DAY, HOUR, scheduleIssueKey, MAX_AHEAD_MS, VAULT_WAIT_MS, VAULT_CHECK_M
 import { sameValue } from '../core/values.js'
 import { failPeriod } from './schedulePeriods.js'
 import { TAKEN_FROM_LAPSED, openForRef, paidForRef, takenFromLapsed } from './chain.js'
+import { VERIFYING_SENTENCE } from '../core/stripe.js'
 import { paypalSaved, takesFirstMethod, keepPaypalMethod, attach } from './scheduleMethod.js'
 
 // ── Making and reading ─────────────────────────────────────────────────────────────────────────
@@ -59,7 +60,7 @@ export const create = mutation({
     // joined (a schedule on a saved method charges off-session, not on that page), so it refuses too.
     if (a.paymentMethodId) {
       const paid = await paidForRef(ctx, a)
-      if (paid) throw new ConvexError(paid === 'paid' ? 'This is already paid.' : 'A payment for this is already on its way.')
+      if (paid) throw new ConvexError(paid === 'paid' ? 'This is already paid.' : paid === 'verifying' ? VERIFYING_SENTENCE : 'A payment for this is already on its way.')
       if (await openForRef(ctx, a)) throw new ConvexError('A payment for this is already open on another page. Finish it there, or close it first.')
     }
     const at = Math.max(firstChargeAt, now)

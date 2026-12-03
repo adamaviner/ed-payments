@@ -96,5 +96,10 @@ export function harness() {
     await t.action(internal.paymentsWorker.schedules, {})
     await settle()
   }
-  return { t, settle, calls, schedule, hourly }
+  /** The sweep at `when` (a payment waiting on micro-deposits or on its way is read again six hours after the last look). */
+  const sweep = async (when: number) => {
+    vi.setSystemTime(when)
+    await t.action(internal.paymentsWorker.sweep, {})
+  }
+  return { t, settle, calls, schedule, hourly, sweep }
 }
