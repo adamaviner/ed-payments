@@ -27,7 +27,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       abandon: FunctionReference<
         "mutation",
         "internal",
-        { id: string; now: number },
+        {
+          id: string;
+          now: number;
+          reason?: "expired" | "cancelled" | "replaced" | "closed";
+        },
         | { outcome: "abandoned" }
         | {
             outcome: "already_handled";
@@ -564,6 +568,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           app: string;
           bankVerification?: "microdeposits";
           callbacks: {
+            onAbandoned?: string;
             onDispute?: string;
             onFailed?: string;
             onPaid?: string;
@@ -608,6 +613,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           app: string;
           bankVerification?: "microdeposits";
           callbacks: {
+            onAbandoned?: string;
             onDispute?: string;
             onFailed?: string;
             onPaid?: string;
@@ -726,6 +732,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           app: string;
           bankVerification?: "microdeposits";
           callbacks: {
+            onAbandoned?: string;
             onDispute?: string;
             onFailed?: string;
             onPaid?: string;

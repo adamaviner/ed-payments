@@ -3,6 +3,7 @@
 // transitions in checkouts.ts, which keep the registered functions (their paths are the component's API).
 import type { Doc, Id } from './_generated/dataModel.js'
 import { type MutationCtx, type QueryCtx } from './_generated/server.js'
+import { notifyHost } from './lib.js'
 import { scheduleAbandoned } from './schedules.js'
 import { scheduleForThing } from './scheduleHelpers.js'
 
@@ -159,6 +160,7 @@ export async function closeChain(ctx: MutationCtx, c: Doc<'checkouts'>, now: num
   for (const x of open) {
     await ctx.db.patch(x._id, { status: 'abandoned', settledAt: now, closedBy: 'chain' })
     await scheduleAbandoned(ctx, x, now, { quiet: true })
+    await notifyHost(ctx, x, 'onAbandoned', { reason: 'closed' }, now)
   }
   return open.length ? { closed: open.map((x) => x._id) } : {}
 }

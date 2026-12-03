@@ -73,6 +73,7 @@ import {
   type PaidResult,
   type Processing,
   type Verifying,
+  type Abandoned,
   type RefundNeeded,
   type Refunded,
   type ScheduleChanged,
@@ -176,6 +177,12 @@ export interface PaymentCallbacks<T> {
    * deposits (Stripe's link and dates). Without it nothing is told until processing or failed.
    */
   verifying?: Internal<Verifying<T>>
+  /**
+   * Optional: the library gave up on a checkout nobody paid (reason expired, cancelled, replaced or closed); never for
+   * one verifying or processing. A checkout replaced or closed has another of the thing after it: act only on the one
+   * your records hold as the latest.
+   */
+  abandoned?: Internal<Abandoned<T>>
   /** The nightly digest of new issues (send it to a person). */
   issues: Internal<IssuesDigest>
   /** Only for schedules (all three, then): a period's charge was paid. */
@@ -507,6 +514,7 @@ export class Payments<C extends GenericValidator = GenericValidator> {
       onDispute: await createFunctionHandle(on.dispute),
       onProcessing: await createFunctionHandle(on.processing),
       ...(on.verifying ? { onVerifying: await createFunctionHandle(on.verifying) } : {}),
+      ...(on.abandoned ? { onAbandoned: await createFunctionHandle(on.abandoned) } : {}),
     }
   }
 
