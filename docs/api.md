@@ -7,7 +7,7 @@ The functions of each entry point. Set-up is in the [README](../README.md) ("Ado
 `definePayments(components.payments, options).withCallbacks(wiring)` → `payments`. Options: `app`,
 `context` (a validator), `stripe`, `paypal` (`fromEnv.stripe()` / `.paypal()`), `siteUrl` (default
 `SITE_URL`), `fees`, `cardProcessors` (the processors that may take a new card, default both: quote never picks
-another for a card, and a card start or PayPal card save on another is refused), `limits`, `brandName`, `fetch` (tests). Wiring: `on` (all seven callbacks),
+another for a card, and a card start or PayPal card save on another is refused), `limits`, `brandName`, `fetch` (tests). Wiring: `on` (all seven callbacks, and `verifying` for apps that allow micro-deposits),
 `authorize.admin`, `worker`.
 
 | Method                                                                                                | From                     | Does                                                                                                                                                                                                                                                                                                                  |
@@ -72,11 +72,28 @@ ref, so the presses of one attempt stay one thing. Otherwise the ref is new (`pr
 is dropped: a checkout id that isn't this payer's attempt is left alone, never closed or shared, and the payer can still
 pay (a changed email starts afresh rather than being refused). `forRefPrefix` lists them.
 
+**Micro-deposits (`bankVerification`).** A Stripe bank payment (`method: 'ach'`) is instant-only by default: the payer
+signs in to their bank (Financial Connections), on the page and at Stripe Checkout alike. `start` / `startOnPage` with
+`bankVerification: 'microdeposits'` let a payer whose bank Stripe can't connect to type the account in instead; the payment
+then waits, status `verifying`, up to 10 days for them to confirm two small deposits on Stripe's page (Stripe emails the
+payer's billing email the link: Checkout's `customer_email`, or the `payer` the Payment Element confirms with). Give
+the page's form the same value (`OnPagePayment` / `StripeOnPagePayment`'s `bankVerification`,
+`onPagePaymentElementsOptions(…, { bankVerification })`): Stripe refuses a confirm whose options differ. A payment that
+saves its method (a schedule's first) stays instant. The library hears of it from `payment_intent.requires_action` (or
+reads it at the return page or the sweep) and calls the optional `on.verifying` once, with `verifyUrl` (Stripe's
+page), `arrivesAt` (the deposits, ms) and `deadline` (10 days from the press). The sweep never expires or cancels a
+`verifying` checkout; it reads it again every six hours. Once the payer confirms, it goes `processing` (`onProcessing`),
+then `paid`; if Stripe gives up (time ran out, too many wrong tries: the payment back to needing a method, or canceled)
+it is `failed`, `onFailed` with `declineCode: 'verification_expired'`. The checkout view has `bankVerification` and
+`verification` (`{ url, arrivesAt, deadline }`).
+
 **One payment per thing.** A thing is this app's `ref` with its `purpose`, and it is paid once. `start` and
 `startScheduleCheckout` (every `ui`, `startOnPage` included) without `replaces` look at the thing's checkouts first, in the
 transaction that would make the new one, so two tabs, a reload or two presses at once can't pay for it twice: one paid (and
 not refunded in full) or a bank payment on its way refuses the start ("This is already paid." / "A payment for this is
-already on its way."), with nothing made and no start counted; one still open is taken as `replaces` (reused when nothing
+already on its way."; one waiting on micro-deposits: "This payment is waiting for you to confirm two small deposits in your
+bank account. Use the link in Stripe’s email to confirm them.", with code `'verifying'` beside it so an app may word it
+its own way), with nothing made and no start counted; one still open is taken as `replaces` (reused when nothing
 that matters changed, else closed and the new one linked to it, as above), so if both are paid anyway the chain decides
 which one counts. One the buyer cancelled, that expired or failed, or that was turned away (`refund_needed`) doesn't stop a
 new start, nor does a schedule's paid first payment once that schedule is cancelled (the member can rejoin under the

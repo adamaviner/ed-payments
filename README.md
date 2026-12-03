@@ -68,7 +68,8 @@ export const onPaid = internalMutation({
     return null
   },
 })
-// payments.args.failed, .refunded, .refundNeeded, .dispute, .processing, .issues likewise
+// payments.args.failed, .refunded, .refundNeeded, .dispute, .processing, .issues likewise; .verifying for the optional
+// on.verifying (only for apps that allow micro-deposits, bankVerification: 'microdeposits')
 ```
 
 **4. Routes, crons and the admin page's functions:**
@@ -625,7 +626,9 @@ await payments.schedulesFor(ctx, owner) // also schedulesForRef(ref), getSchedul
   after a decline). All three are rows in the same table, carry the same tags, and go through the same
   callbacks, refunds, disputes, sweep and comparison.
 - **States.** `created` → `pending` (at the processor) → `paid`. A bank payment goes `processing` first
-  (days), then `paid` or `failed`. A `failed` payment never goes back to `processing` on a late event; only a
+  (days), then `paid` or `failed`. A Stripe bank payment started with `bankVerification: 'microdeposits'` whose payer
+  typed the account in is `verifying` first (up to 10 days, until they confirm two small deposits), then `processing`, or
+  `failed` (`verification_expired`) when Stripe gives up; it never expires. A `failed` payment never goes back to `processing` on a late event; only a
   checkout whose start failed (the processor's answer was lost) can. Unpaid past `expiresAt` → `abandoned` (never for off-session
   charges, which end paid, failed or by a person's decision). Paid but refused by the app (or not the
   amount asked) → `refund_needed`, with a refund for the whole amount waiting. Every transition answers
@@ -721,8 +724,9 @@ MERCHANT`). `savePaypalMethod` turns the approved token into a payment token and
   event). Marking a refund done by hand is checked against what is left after refunds in progress.
 - **Sweep** (every 10 minutes): PayPal approvals whose webhook never came are captured; expired
   checkouts are settled if paid after all, else ended at the processor and abandoned; quiet off-session
-  charges are tried again; payments `processing` are read again every six hours (a lost final webhook
-  still ends them `paid` or `failed`); refunds left sending are checked.
+  charges are tried again; payments `processing` or `verifying` are read again every six hours (a lost final webhook
+  still ends them `paid` or `failed`, and Stripe names no webhook for micro-deposits it stopped waiting for); refunds
+  left sending are checked.
 - **Reconcile** (nightly, last 3 days): Stripe sessions, direct PaymentIntents and refunds tagged for the
   app against the component, both ways; PayPal orders of the window (refunds they list that the ledger
   lacks are recorded, as Stripe's are); PayPal Transaction Search for
