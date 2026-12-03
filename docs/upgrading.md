@@ -2,7 +2,7 @@
 
 What changed in each release, and what an app that uses the library has to do about it. Newest first.
 
-## Unreleased
+## v0.15.0
 
 Not breaking for an app that doesn't ask for micro-deposits; **register the Stripe webhooks again** (`npx ed-payments webhooks`)
 after upgrading, for the new event.
