@@ -77,6 +77,8 @@ const summary = (x: Checkout) => ({
   declineCode: x.declineCode,
   lastError: x.lastError,
   settledAt: x.settledAt,
+  /** verifying: Stripe's page where the payer confirms the two small deposits, when they arrive and when Stripe gives up (ms). */
+  verification: x.verification,
   /** What the app passed as context, for the page's refundQuestion (e.g. which item to put back on sale). */
   context: x.context,
   createdAt: x.createdAt,

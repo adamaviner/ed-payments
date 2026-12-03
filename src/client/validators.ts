@@ -96,6 +96,15 @@ export function callbackArgs<C extends GenericValidator>(context: C) {
      * declineCode 'verification_expired'. processing (then paid) follows once they confirm.
      */
     verifying: { ...b, paymentRef: v.string(), amountCents: v.number(), verifyUrl: v.string(), arrivesAt: v.number(), deadline: v.number() },
+    /**
+     * abandoned: the library gave up on a checkout nobody paid, and closed it at the processor. reason: expired (24 hours
+     * after an on-page press, at Stripe's session expiry, a PayPal order never approved), cancelled (its payer closed it),
+     * replaced (a later press or retry for the same thing is taking its place; that start can still fail). The reason is
+     * information only: act whenever this checkout is the latest your records hold for the thing. Never for one verifying
+     * or processing, nor for one closed because another payment of the thing came first (onPaid / onProcessing told that).
+     * A payment arriving later anyway is settled as usual (paid, or owed back).
+     */
+    abandoned: { ...b, reason: v.union(v.literal('expired'), v.literal('cancelled'), v.literal('replaced')) },
     /** issues: the nightly digest of new issues (differences from the processors, disputes, charges with an unknown outcome). */
     issues: { issues: v.array(issueArg) },
   }
@@ -181,6 +190,7 @@ export const refundNeededArgs = anyArgs.refundNeeded
 export const disputeArgs = anyArgs.dispute
 export const processingArgs = anyArgs.processing
 export const verifyingArgs = anyArgs.verifying
+export const abandonedArgs = anyArgs.abandoned
 export const issuesArgs = anyArgs.issues
 
 export const paidReturns = v.union(v.null(), v.object({ refuse: v.string() }))
@@ -195,6 +205,7 @@ export type RefundNeeded<T = unknown> = Args<T, 'refundNeeded'>
 export type Dispute<T = unknown> = Args<T, 'dispute'>
 export type Processing<T = unknown> = Args<T, 'processing'>
 export type Verifying<T = unknown> = Args<T, 'verifying'>
+export type Abandoned<T = unknown> = Args<T, 'abandoned'>
 export type IssuesDigest = ObjectType<typeof issuesArgs>
 export type ScheduleCharged<T = unknown> = Args<T, 'scheduleCharged'>
 export type ScheduleFailed<T = unknown> = Args<T, 'scheduleFailed'>

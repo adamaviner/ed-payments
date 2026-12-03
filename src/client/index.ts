@@ -73,6 +73,7 @@ import {
   type PaidResult,
   type Processing,
   type Verifying,
+  type Abandoned,
   type RefundNeeded,
   type Refunded,
   type ScheduleChanged,
@@ -176,6 +177,13 @@ export interface PaymentCallbacks<T> {
    * deposits (Stripe's link and dates). Without it nothing is told until processing or failed.
    */
   verifying?: Internal<Verifying<T>>
+  /**
+   * Optional: the library gave up on a checkout nobody paid (reason expired, cancelled or replaced); never for one
+   * verifying or processing, nor one closed because another payment of the thing came first. The reason is information
+   * only: act whenever the checkout is the latest your records hold for the thing (a replacing start can fail, leaving it
+   * the latest).
+   */
+  abandoned?: Internal<Abandoned<T>>
   /** The nightly digest of new issues (send it to a person). */
   issues: Internal<IssuesDigest>
   /** Only for schedules (all three, then): a period's charge was paid. */
@@ -370,6 +378,8 @@ export interface ChargeArgs<T> {
 export type CheckoutView = FunctionReturnType<ComponentApi['checkouts']['get']>
 export type Checkout = NonNullable<CheckoutView>
 export type CheckoutStatus = Checkout['status']
+/** Stripe's page where the payer confirms the two small deposits, when they arrive and when Stripe gives up (ms). */
+export type Verification = { url: string; arrivesAt: number; deadline: number }
 export type RefundView = FunctionReturnType<ComponentApi['refunds']['forCheckout']>[number]
 export type IssueView = FunctionReturnType<ComponentApi['issues']['list']>['page'][number]
 
@@ -507,6 +517,7 @@ export class Payments<C extends GenericValidator = GenericValidator> {
       onDispute: await createFunctionHandle(on.dispute),
       onProcessing: await createFunctionHandle(on.processing),
       ...(on.verifying ? { onVerifying: await createFunctionHandle(on.verifying) } : {}),
+      ...(on.abandoned ? { onAbandoned: await createFunctionHandle(on.abandoned) } : {}),
     }
   }
 
@@ -571,12 +582,13 @@ export class Payments<C extends GenericValidator = GenericValidator> {
    * buttons call it when the buyer approves; `declined` then means PayPal refused what the buyer
    * chose and the buttons should let them choose again (the checkout is still pending). `reordered`
    * (on-page only): PayPal won't take that order again, so the checkout has a new one; start again with
-   * replaces to get it.
+   * replaces to get it. `verification` (status verifying, on-page or hosted): Stripe's page where the payer confirms the two
+   * small deposits, when they arrive and when Stripe gives up (ms).
    */
   async completeReturn(
     ctx: RunActionCtx,
     { processor, token }: { processor: Processor; token: string },
-  ): Promise<{ checkoutId: string; ref: Ref; purpose: string; status: CheckoutStatus; declined?: true; reordered?: true } | null> {
+  ): Promise<{ checkoutId: string; ref: Ref; purpose: string; status: CheckoutStatus; declined?: true; reordered?: true; verification?: Verification } | null> {
     return await hosted.completeReturn(this, ctx, { processor, token })
   }
 

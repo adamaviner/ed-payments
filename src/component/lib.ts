@@ -194,11 +194,11 @@ export async function resolveIssue(ctx: MutationCtx, key: string, kind: IssueKin
   return true
 }
 
-/** Calls a callback that can't refuse anything (failed, refunded, refund needed, dispute, processing, verifying); a throw becomes a callback_failed issue. */
+/** Calls a callback that can't refuse anything (failed, refunded, refund needed, dispute, processing, verifying, abandoned); a throw becomes a callback_failed issue. */
 export async function notifyHost(
   ctx: MutationCtx,
   c: Doc<'checkouts'>,
-  name: 'onFailed' | 'onRefunded' | 'onRefundNeeded' | 'onDispute' | 'onProcessing' | 'onVerifying',
+  name: 'onFailed' | 'onRefunded' | 'onRefundNeeded' | 'onDispute' | 'onProcessing' | 'onVerifying' | 'onAbandoned',
   args: Record<string, unknown>,
   now: number,
 ) {

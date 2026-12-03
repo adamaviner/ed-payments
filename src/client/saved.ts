@@ -331,7 +331,7 @@ export async function sweepIntent(p: Payments, ctx: RunActionCtx & { scheduler: 
     return true
   }
   if (!expired) return false
-  const abandon = () => ctx.runMutation(p.component.checkouts.abandon, { id: c.id, now: Date.now() })
+  const abandon = () => ctx.runMutation(p.component.checkouts.abandon, { id: c.id, reason: 'expired', now: Date.now() })
   if (!c.processorCheckoutId) {
     await abandon()
     return true
@@ -383,7 +383,7 @@ async function retryable(p: Payments, ctx: RunActionCtx, checkoutId: string, wan
     if (r.status === 'paid' || r.status === 'refund_needed') throw new ConvexError('This is already paid.')
     if (r.status === 'processing') throw new ConvexError('This payment is already being processed.')
     if ((r.status !== 'pending' && r.status !== 'created') || !r.processorCheckoutId) continue
-    const abandon = () => ctx.runMutation(p.component.checkouts.abandon, { id: r.id, now: Date.now() })
+    const abandon = () => ctx.runMutation(p.component.checkouts.abandon, { id: r.id, reason: 'replaced', now: Date.now() })
     if (r.processor === 'paypal') {
       const orderId = r.processorCheckoutId
       const order = await p.withPaypal(ctx, (call) => getOrderOrNull(call, orderId))

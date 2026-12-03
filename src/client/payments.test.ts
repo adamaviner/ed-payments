@@ -1723,6 +1723,22 @@ describe('payments waiting on micro-deposits (verifying)', () => {
     await s.t.action(internal.paymentsWorker.sweep, {})
     expect((await s.status(bank.checkoutId)).status).toBe('abandoned')
     expect(await s.calls('onFailed')).toHaveLength(0)
+    expect((await s.calls('onAbandoned')).map((c) => [c.args.checkoutId, c.args.reason])).toEqual([[card.checkoutId, 'replaced']])
+  })
+
+  test('the return page hears verifying with Stripe’s link and dates, after an on-page press and a hosted session alike', async () => {
+    const s = setup()
+    const bank = await verifying(s, 'o20')
+    await s.post('/stripe/webhook', bank.confirmed)
+    const a = await s.buy({ processor: 'stripe', method: 'ach', refId: 'h20', bankVerification: 'microdeposits' })
+    const session = (await s.status(a.checkoutId)).processorCheckoutId!
+    await s.post('/stripe/webhook', await stripe.pay(session, { behaviour: 'microdeposits' }))
+    for (const token of [bank.pi, session]) {
+      expect(await s.t.action(api.payments.completeReturn, { processor: 'stripe', token })).toMatchObject({
+        status: 'verifying',
+        verification: { url: expect.stringMatching(/^https:\/\/payments\.stripe\.com\/microdeposit/), arrivesAt: expect.any(Number), deadline: expect.any(Number) },
+      })
+    }
   })
 
   test('a late payment on an expired checkout for the thing closes a hosted verifying one outside its chain and cancels the session’s PaymentIntent', async () => {
@@ -1740,6 +1756,7 @@ describe('payments waiting on micro-deposits (verifying)', () => {
     await s.post('/stripe/webhook', await stripe.intentEvent(pi))
     expect((await s.status(bank.checkoutId)).status).toBe('abandoned')
     expect(await s.calls('onFailed')).toHaveLength(0)
+    expect((await s.calls('onAbandoned')).map((c) => [c.args.checkoutId, c.args.reason])).toEqual([[card.checkoutId, 'expired']])
   })
 
   test('without bankVerification an on-page bank payment stays instant-only', async () => {
@@ -1758,6 +1775,62 @@ describe('the sweep', () => {
     later(25 * 60 * 60_000)
     await t.action(internal.paymentsWorker.sweep, {})
     expect((await status(a.checkoutId)).status).toBe('abandoned')
+  })
+
+  test('an on-page checkout nobody paid is abandoned at 24 hours and the app told why (onAbandoned, expired); one verifying or processing is left and not told', async () => {
+    const { t, post, status, calls, later } = setup()
+    const left = await t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'card', refId: 'a1', email: 'b@example.org' })
+    const waiting = await t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'ach', refId: 'a2', email: 'b@example.org', bankVerification: 'microdeposits' })
+    await post('/stripe/webhook', await stripe.confirm((await status(waiting.checkoutId)).processorCheckoutId!, 'microdeposits'))
+    const onWay = await t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'ach', refId: 'a3', email: 'b@example.org' })
+    await post('/stripe/webhook', await stripe.confirm((await status(onWay.checkoutId)).processorCheckoutId!, 'bank'))
+    later(25 * 60 * 60_000)
+    await t.action(internal.paymentsWorker.sweep, {})
+    expect(await Promise.all([left, waiting, onWay].map(async (c) => (await status(c.checkoutId)).status))).toEqual(['abandoned', 'verifying', 'processing'])
+    expect((await calls('onAbandoned')).map((c) => c.args)).toMatchObject([{ checkoutId: left.checkoutId, ref: { id: 'a1' }, reason: 'expired' }])
+  })
+
+  test('a replace whose new start fails still tells the app the old checkout was replaced, which stays the latest it acts on', async () => {
+    const { t, calls } = setup()
+    const old = await t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'card', refId: 'a4', email: 'b@example.org' })
+    stripe.refuse((c) => (c.method === 'POST' && c.path === '/v1/payment_intents' ? Response.json({ error: { message: 'down' } }, { status: 500 }) : undefined))
+    await expect(t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'card', refId: 'a4', email: 'c@example.org', replaces: old.checkoutId })).rejects.toThrow()
+    stripe.refuse()
+    expect((await calls('onAbandoned')).map((c) => [c.args.checkoutId, c.args.reason])).toEqual([[old.checkoutId, 'replaced']])
+  })
+
+  test('a PayPal checkout its payer cancels is told to the app as cancelled', async () => {
+    const { t, calls } = setup()
+    const started = await t.action(api.shop.buyEmbedded, { processor: 'paypal', method: 'card', refId: 'a5' })
+    expect(await t.action(api.payments.cancelCheckout, { checkoutId: started.checkoutId })).toEqual({ status: 'abandoned' })
+    expect((await calls('onAbandoned')).map((c) => [c.args.checkoutId, c.args.reason])).toEqual([[started.checkoutId, 'cancelled']])
+  })
+
+  test('a hosted checkout is told abandoned at Stripe’s expiry, and a PayPal one never approved when the sweep ends it', async () => {
+    const { t, post, calls, later, stripeCheckout, paypalCheckout } = setup()
+    const a = await stripeCheckout()
+    await post('/stripe/webhook', await stripe.expire(a.sessionId))
+    const b = await paypalCheckout({ refId: 'p1' })
+    later(25 * 60 * 60_000)
+    await t.action(internal.paymentsWorker.sweep, {})
+    expect((await calls('onAbandoned')).map((c) => [c.args.checkoutId, c.args.reason])).toEqual([
+      [a.checkoutId, 'expired'],
+      [b.checkoutId, 'expired'],
+    ])
+  })
+
+  test('a checkout a later press replaced and one its payer cancelled are told with why; one closed because another payment of its chain came first is not told', async () => {
+    const { t, post, status, calls } = setup()
+    const first = await t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'card', refId: 'r1', email: 'b@example.org' })
+    const second = await t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'card', refId: 'r1', email: 'b@example.org', amountCents: 3000 })
+    await post('/stripe/webhook', await stripe.confirm((await status(first.checkoutId)).processorCheckoutId!))
+    const gone = await t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'card', refId: 'r2', email: 'b@example.org' })
+    await t.action(api.payments.cancelCheckout, { checkoutId: gone.checkoutId })
+    expect((await calls('onAbandoned')).map((c) => [c.args.checkoutId, c.args.reason])).toEqual([
+      [first.checkoutId, 'replaced'],
+      [gone.checkoutId, 'cancelled'],
+    ])
+    expect((await status(second.checkoutId)).status).toBe('abandoned')
   })
 })
 

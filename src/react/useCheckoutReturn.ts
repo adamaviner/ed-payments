@@ -4,13 +4,14 @@
 import { useAction } from 'convex/react'
 import type { FunctionReturnType } from 'convex/server'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CheckoutStatus } from '../client/index.js'
+import type { CheckoutStatus, Verification } from '../client/index.js'
 import type { Processor } from '../core/types.js'
 import type { CompleteReturnRef, PaymentRef } from './types.js'
 
 /**
  * checking: asking the library. paid: the app recorded the sale. processing: a bank payment on its way
- * (days). refund_needed: the money arrived but the app couldn't make the sale, so it will be refunded.
+ * (days). verifying: a bank payment waiting (up to 10 days) for its payer to confirm two small deposits on
+ * Stripe's page: `verification` has that page and the dates (null if Stripe gave none); CheckoutVerifying words it. refund_needed: the money arrived but the app couldn't make the sale, so it will be refunded.
  * failed: the processor said no. cancelled: nothing has been paid, at least not yet: the buyer turned
  * back (PayPal sends its token to the cancel page too), it expired, or (rarely, a card on the app's own
  * page) the processor is still finishing it; the callbacks tell the app if it pays later.
@@ -21,9 +22,12 @@ import type { CompleteReturnRef, PaymentRef } from './types.js'
 export type CheckoutReturn =
   | { state: 'checking' }
   | { state: 'paid' | 'processing' | 'refund_needed' | 'failed' | 'cancelled'; purpose: string; ref: PaymentRef }
+  | { state: 'verifying'; purpose: string; ref: PaymentRef; verification: Verification | null }
   | { state: 'error'; reason: 'no_token' | 'not_found' | 'request_failed'; error?: unknown }
 
 export type CheckoutReturnState = CheckoutReturn['state']
+
+export type { Verification }
 
 type Answer = FunctionReturnType<CompleteReturnRef>
 type Settled = Exclude<CheckoutReturn, { state: 'checking' }>
@@ -32,8 +36,7 @@ type Settled = Exclude<CheckoutReturn, { state: 'checking' }>
 const STATES: Record<CheckoutStatus, Exclude<CheckoutReturnState, 'checking' | 'error'>> = {
   paid: 'paid',
   processing: 'processing',
-  // A bank payment waiting for its payer to confirm two small deposits: like one on its way, nothing more to do on this page.
-  verifying: 'processing',
+  verifying: 'verifying',
   refund_needed: 'refund_needed',
   failed: 'failed',
   abandoned: 'cancelled',
@@ -45,6 +48,7 @@ const STATES: Record<CheckoutStatus, Exclude<CheckoutReturnState, 'checking' | '
 function settledFrom(answer: Answer): Settled {
   if (!answer) return { state: 'error', reason: 'not_found' }
   const state = (STATES as Partial<Record<string, (typeof STATES)[CheckoutStatus]>>)[answer.status]
+  if (state === 'verifying') return { state, purpose: answer.purpose, ref: answer.ref, verification: answer.verification ?? null }
   return state ? { state, purpose: answer.purpose, ref: answer.ref } : { state: 'error', reason: 'request_failed', error: new Error(`Unknown checkout status ${answer.status}.`) }
 }
 

@@ -8,7 +8,7 @@ import { mutation, query, type MutationCtx } from './_generated/server.js'
 import { callHost, callbackBase, checkoutView, findSavedMethod, loadCheckout, notifyHost, openIssue, resolveIssue, view } from './lib.js'
 import { dollars } from '../core/money.js'
 import { MICRODEPOSITS_DAYS } from '../core/stripe.js'
-import { callbacks, checkoutKind, checkoutStatus, declineKind, method, payer, processor, ref } from './schema.js'
+import { abandonReason, callbacks, checkoutKind, checkoutStatus, declineKind, method, payer, processor, ref } from './schema.js'
 import { giveBackOne, limitsArg, takeAll } from './limits.js'
 import { noteScheduleCheckout, scheduleAbandoned, scheduleFailed, schedulePaid, scheduleProcessing } from './schedules.js'
 import { CAPTURE_CLAIM_MS, cancelledByBuyer, chainOf, closeChain, counts, lastInChain, openForRef, paidElsewhere, paidForRef, periodPaid } from './chain.js'
@@ -431,15 +431,16 @@ export const noteError = mutation({
   },
 })
 
-/** Expired with nothing at the processor. */
+/** Expired with nothing at the processor (or, reason replaced, a later retry is taking its place); the host's onAbandoned is told why. */
 export const abandon = mutation({
-  args: { id: v.string(), now: v.number() },
+  args: { id: v.string(), reason: abandonReason, now: v.number() },
   returns: v.union(v.object({ outcome: v.literal('abandoned') }), already),
-  handler: async (ctx, { id, now }) => {
+  handler: async (ctx, { id, reason, now }) => {
     const c = await loadCheckout(ctx, id)
     if (c.status !== 'created' && c.status !== 'pending') return { outcome: 'already_handled' as const, status: c.status }
     await ctx.db.patch(c._id, { status: 'abandoned', settledAt: now })
     await scheduleAbandoned(ctx, c, now)
+    await notifyHost(ctx, c, 'onAbandoned', { reason }, now)
     return { outcome: 'abandoned' as const }
   },
 })
@@ -471,6 +472,7 @@ export const cancel = mutation({
     await ctx.db.patch(c._id, { status: 'abandoned', settledAt: now, cancelledByBuyerAt: now, ...(replaced ? { closedBy: 'press' as const } : {}) })
     if (giveBack && c.createdAt > now - giveBack.windowMs) await giveBackOne(ctx, giveBack.key, now, giveBack.windowMs)
     await scheduleAbandoned(ctx, c, now, { quiet: replaced })
+    await notifyHost(ctx, c, 'onAbandoned', { reason: replaced ? 'replaced' : 'cancelled' }, now)
     return { outcome: 'abandoned' as const }
   },
 })

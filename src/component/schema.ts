@@ -37,7 +37,15 @@ export const callbacks = v.object({
   onDispute: v.optional(v.string()),
   onProcessing: v.optional(v.string()),
   onVerifying: v.optional(v.string()),
+  onAbandoned: v.optional(v.string()),
 })
+
+/**
+ * Why a checkout was abandoned, as onAbandoned is told: expired (nobody paid in time), cancelled (its payer closed it),
+ * replaced (a later press or retry for the same thing is taking its place; that start can still fail, leaving none after it).
+ * Information only: the app acts on the checkout whenever it is the latest it holds for the thing.
+ */
+export const abandonReason = v.union(v.literal('expired'), v.literal('cancelled'), v.literal('replaced'))
 
 /** hosted: Stripe Checkout or PayPal. offSession: a saved method charged with nobody present. onSession: the buyer pays on the app's page. onPage: a new payment made at the buyer's press on the app's own form. Unset on rows from v0.1: hosted. */
 export const checkoutKind = v.union(v.literal('hosted'), v.literal('offSession'), v.literal('onSession'), v.literal('onPage'))

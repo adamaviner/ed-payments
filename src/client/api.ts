@@ -5,7 +5,7 @@
 import { actionGeneric, internalActionGeneric, internalMutationGeneric, queryGeneric } from 'convex/server'
 import { v, type GenericValidator } from 'convex/values'
 import type { QuoteInputs } from '../core/fees.js'
-import type { Payments } from './index.js'
+import type { Payments, Verification } from './index.js'
 import { completeReturn } from './hosted.js'
 import { chargeNow } from './saved.js'
 import { runSchedules } from './schedules.js'
@@ -77,10 +77,29 @@ export function publicApi<C extends GenericValidator>(p: Payments<C>) {
      */
     completeReturn: actionGeneric({
       args: { processor, token: v.string() },
-      handler: async (ctx, a): Promise<{ status: string; purpose: string; ref: { type: string; id: string }; declined?: true; reordered?: true } | null> => {
+      handler: async (
+        ctx,
+        a,
+      ): Promise<{
+        status: string
+        purpose: string
+        ref: { type: string; id: string }
+        declined?: true
+        reordered?: true
+        verification?: Verification
+      } | null> => {
         // Counted once the token is a checkout's, per checkout: a token no checkout has (had) asks nothing of a processor and costs no one.
         const r = await completeReturn(p, ctx, a, { limit: (checkoutId) => p.takeLimits(ctx, 'return', `checkout:${checkoutId}`, 4) })
-        return r && { status: r.status, purpose: r.purpose, ref: r.ref, ...(r.declined ? { declined: r.declined } : {}), ...(r.reordered ? { reordered: r.reordered } : {}) }
+        return (
+          r && {
+            status: r.status,
+            purpose: r.purpose,
+            ref: r.ref,
+            ...(r.declined ? { declined: r.declined } : {}),
+            ...(r.reordered ? { reordered: r.reordered } : {}),
+            ...(r.verification ? { verification: r.verification } : {}),
+          }
+        )
       },
     }),
     /**

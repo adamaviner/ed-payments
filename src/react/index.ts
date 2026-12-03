@@ -7,7 +7,8 @@
 // so Tailwind generates them; it skips node_modules otherwise. Nothing here knows the app's login
 // (`auth` is passed through to its authorize.admin query), router or bundler.
 export { PaymentsAdminPage, type PaymentsAdminPageProps, type PaymentsTab, type RefundQuestion } from './PaymentsAdminPage.js'
-export { checkoutReturnToken, useCheckoutReturn, type CheckoutReturn, type CheckoutReturnState } from './useCheckoutReturn.js'
+export { checkoutReturnToken, useCheckoutReturn, type CheckoutReturn, type CheckoutReturnState, type Verification } from './useCheckoutReturn.js'
+export { CheckoutVerifying, VERIFYING_WORDS, type VerifyingWords } from './CheckoutVerifying.js'
 export { StripeEmbeddedCheckout, type Load, type StripeEmbeddedCheckoutProps } from './embedded.js'
 export { PAYPAL_DECLINED_NOTE, PaypalButtons, type PaypalButtonsProps } from './paypalButtons.js'
 export {

@@ -17,7 +17,7 @@ after upgrading, for the new event.
 - **`on.verifying`** (optional, `payments.args.verifying`): told once a payment starts waiting, with Stripe's
   `verifyUrl`, `arrivesAt` and `deadline`. Then `processing` and `paid` as for any bank payment, or `failed` with
   `declineCode: 'verification_expired'` when Stripe gives up. One that another payment for the thing beat (in another
-  tab) is closed as `abandoned` without `onFailed`, as an open checkout is.
+  tab) is closed as `abandoned` without `onFailed` or `onAbandoned`, as an open checkout is.
 - **One payment per thing:** a `verifying` payment refuses a new start for the same thing: "This payment is waiting for you
   to confirm two small deposits in your bank account. Use the link in Stripe’s email to confirm them." (ConvexError data
   `{ code: 'verifying', message }`, so an app can reword it).
@@ -25,7 +25,20 @@ after upgrading, for the new event.
 - **Hosted bank sessions** now ask Stripe for instant verification explicitly (`payment_method_options.us_bank_account`).
   Before, Stripe Checkout's own default let a payer fall back to micro-deposits, which the library then recorded as
   `processing`.
-- `useCheckoutReturn` shows a `verifying` payment as `processing` for now.
+- **`on.abandoned`** (optional, `payments.args.abandoned`): told whenever the library gives up on a checkout nobody paid,
+  with `reason`: `expired` (an on-page press after 24 hours, a hosted session at Stripe's expiry, a PayPal order never
+  approved), `cancelled` (the payer closed it) or `replaced` (a later press or retry for the same thing is taking its place).
+  Never for a `verifying` or `processing` one, nor for one closed because another payment of the thing came first (`onPaid`
+  / `onProcessing` told that). Only checkouts started after the upgrade carry it (the callbacks are stored on each
+  checkout), so mark older unpaid records yourself once. The reason is information only: act whenever the abandoned
+  checkout is the latest your records hold for the thing (a replacing start can fail, leaving it the latest).
+- **The return page's `verifying` state:** `completeReturn` returns `verification` (`{ url, arrivesAt, deadline }`) with
+  status `verifying`, on the app's page and after Stripe's hosted page alike, and `useCheckoutReturn` has a `verifying`
+  state with it (it used to show as `processing`). An app that words each state (a `Record` over `CheckoutReturnState`)
+  must add it; `<CheckoutVerifying verification={result.verification} />` says it in default words ("Waiting for bank
+  check", what to do, Stripe's link, the dates), and `words` rewords any part.
+- **Admin page:** `PaymentsAdminPage` has a "Waiting for bank check" tab (`PaymentsTab` `'verifying'`) listing `verifying`
+  checkouts with Stripe's deadline; `byStatus` rows carry `verification`. An app that keeps the tab in its URL meets the new value.
 
 ## v0.14.0
 

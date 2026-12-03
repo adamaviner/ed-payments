@@ -69,7 +69,8 @@ export const onPaid = internalMutation({
   },
 })
 // payments.args.failed, .refunded, .refundNeeded, .dispute, .processing, .issues likewise; .verifying for the optional
-// on.verifying (only for apps that allow micro-deposits, bankVerification: 'microdeposits')
+// on.verifying (only for apps that allow micro-deposits, bankVerification: 'microdeposits'); .abandoned for the optional
+// on.abandoned (a checkout nobody paid was given up on, with why)
 ```
 
 **4. Routes, crons and the admin page's functions:**
@@ -407,12 +408,16 @@ call; a reload asks again, which the library answers the same. It returns one of
 | `checking`                                                       | Asking.                                                                                                                                                                                                 |
 | `paid`                                                           | The app recorded the sale.                                                                                                                                                                              |
 | `processing`                                                     | A bank payment on its way (days).                                                                                                                                                                       |
+| `verifying`                                                      | A bank payment waiting (up to 10 days) for the payer to confirm two small deposits; `verification` has Stripe's page and the dates. `<CheckoutVerifying>` words it.                                     |
 | `refund_needed`                                                  | The money arrived but the app refused the sale (sold out); it is owed back.                                                                                                                             |
 | `failed`                                                         | The processor said no.                                                                                                                                                                                  |
 | `cancelled`                                                      | Nothing paid, at least not yet: the buyer turned back (PayPal sends its token to the cancel page too), it expired, or (rarely) the processor is still finishing it; the callbacks say if it pays later. |
 | `error` with `reason`: `no_token`, `not_found`, `request_failed` | No token in the address, not one of this app's payments, or the call failed (`error`).                                                                                                                  |
 
-with `purpose` and `ref` on the settled states, and `retry()` to ask again after `request_failed`
+with `purpose` and `ref` on the settled states (and `verification`, `{ url, arrivesAt, deadline }` or null, on `verifying`).
+`<CheckoutVerifying verification={result.verification} words={…} />` shows that state in default words, heading "Waiting
+for bank check", what to do, Stripe's link and the dates (`VERIFYING_WORDS`; `words` rewords any of them), since it is the
+one state with a link to give. `retry()` to ask again after `request_failed`
 (each call counts against the few the library allows per checkout; a token that isn't one of this app's checkouts
 counts nothing and asks no processor).
 
@@ -425,7 +430,7 @@ if (result.state === 'checking') return <p>Confirming your payment…</p>
 **The admin page: `<PaymentsAdminPage>`.** Tabs: To do (refunds to do: approve, send, mark refunded
 elsewhere, don't refund; and open issues: mark resolved, or for a charge with an unknown outcome try again or give up;
 its count is `openCount`), Paid (every paid payment, to refund in full or in part), Failed (with the processor's reason),
-On the way (bank payments) and Abandoned, each from `byStatus`. The page keeps its own tab; pass `tab` and
+Waiting for bank check (bank payments waiting on micro-deposits, with Stripe's deadline), On the way (bank payments) and Abandoned, each from `byStatus`. The page keeps its own tab; pass `tab` and
 `onTabChange` to keep it in the app's URL. Amounts are typed in dollars and checked
 against what is left (paid, less refunded, less open refunds, failed ones included until sent again or
 dismissed) before the server checks again; a refund recorded but not sent clears its form and waits in
@@ -630,7 +635,8 @@ await payments.schedulesFor(ctx, owner) // also schedulesForRef(ref), getSchedul
   typed the account in is `verifying` first (up to 10 days, until they confirm two small deposits), then `processing`, or
   `failed` (`verification_expired`) when Stripe gives up; it never expires. A `failed` payment never goes back to `processing` on a late event; only a
   checkout whose start failed (the processor's answer was lost) can. Unpaid past `expiresAt` → `abandoned` (never for off-session
-  charges, which end paid, failed or by a person's decision). Paid but refused by the app (or not the
+  charges, which end paid, failed or by a person's decision); the optional `abandoned` callback is told, with why
+  (`expired`, `cancelled`, `replaced`, `closed`), so an app needs no timer of its own. Paid but refused by the app (or not the
   amount asked) → `refund_needed`, with a refund for the whole amount waiting. Every transition answers
   `already_handled` when the row has moved on, so webhooks, return pages, retries and the sweep can race.
 - **Callbacks** are internal mutations, stored as function handles on each checkout and called by the

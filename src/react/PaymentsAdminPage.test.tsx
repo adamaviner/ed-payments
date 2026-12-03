@@ -22,6 +22,7 @@ const checkout: CheckoutSummary = {
   declineCode: null,
   lastError: null,
   settledAt: Date.UTC(2026, 10, 14, 15),
+  verification: null,
   context: { itemId: 'i1' },
   createdAt: Date.UTC(2026, 10, 14, 15),
 }
@@ -383,6 +384,28 @@ test('the page opens on what needs doing, with its count, and each tab lists its
   expect(within(row).queryByLabelText('Amount ($)')).toBeNull()
   showTab('On the way')
   expect(screen.getByText('No payments on the way.')).toBeTruthy()
+})
+
+test('a tab lists bank payments waiting for their payer to confirm two small deposits, with the deadline', () => {
+  const deadline = Date.UTC(2026, 11, 13, 17)
+  listed = {
+    verifying: [
+      {
+        ...checkout,
+        id: 'c5',
+        status: 'verifying',
+        paidCents: null,
+        refundedCents: 0,
+        description: 'Rent, December',
+        verification: { url: 'https://payments.stripe.com/microdeposit/pacs_1', arrivesAt: deadline - 8 * 864e5, deadline },
+      },
+    ],
+  }
+  render(<PaymentsAdminPage api={api} />)
+  showTab('Waiting for bank check')
+  const row = rowOf(screen.getByText('Rent, December'))
+  expect(within(row).getByText(/^Confirm by .*Dec/)).toBeTruthy()
+  listed = {}
 })
 
 test('a payment refunded in full says so and offers no refund', () => {
