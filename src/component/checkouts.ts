@@ -329,6 +329,8 @@ export const settleFailed = mutation({
     declineCode: v.optional(v.string()),
     declineKind: v.optional(declineKind),
     processorCheckoutId: v.optional(v.string()),
+    /** Stripe gave up on a payment waiting on micro-deposits (their time ran out, too many wrong tries, it canceled the payment): a verifying checkout fails as verification_expired. */
+    verificationExpired: v.optional(v.boolean()),
     now: v.number(),
   },
   returns: v.union(v.object({ outcome: v.literal('failed') }), already),
@@ -343,13 +345,14 @@ export const settleFailed = mutation({
 /** How a payment that waited on micro-deposits fails, whatever Stripe said. */
 const VERIFICATION_EXPIRED = { reason: 'The bank account wasn’t confirmed with its two small deposits in time.', declined: false, declineCode: 'verification_expired', declineKind: 'hard' as const }
 
-type Failure = { reason: string; declined?: boolean; declineCode?: string; declineKind?: Doc<'checkouts'>['declineKind']; processorCheckoutId?: string; now: number }
+type Failure = { reason: string; declined?: boolean; declineCode?: string; declineKind?: Doc<'checkouts'>['declineKind']; processorCheckoutId?: string; verificationExpired?: boolean; now: number }
 
 /** settleFailed's work on a checkout still open: the row, the method marked, the host's onFailed and the schedule, in the caller's transaction. */
 async function failCheckout(ctx: MutationCtx, c: Doc<'checkouts'>, failure: Failure) {
-  // However Stripe ends a payment waiting on micro-deposits (its time ran out, too many wrong tries, the payment canceled),
-  // nothing was debited: the payer never confirmed the account, and the host hears one code for it.
-  const { reason, declined, declineCode, declineKind, processorCheckoutId, now } = c.status === 'verifying' ? { ...failure, ...VERIFICATION_EXPIRED } : failure
+  // However Stripe gives up on a payment waiting on micro-deposits (its time ran out, too many wrong tries, the payment
+  // canceled), nothing was debited: the payer never confirmed the account, and the host hears one code for it. The library
+  // never fails one it closes itself: closeChain abandons it first, so Stripe's word of the cancel finds it settled.
+  const { reason, declined, declineCode, declineKind, processorCheckoutId, now } = c.status === 'verifying' && failure.verificationExpired ? { ...failure, ...VERIFICATION_EXPIRED } : failure
   const wasProcessing = c.status === 'processing'
   const patch = { status: 'failed' as const, lastError: reason, settledAt: now, processorCheckoutId: c.processorCheckoutId ?? processorCheckoutId, declineCode, declineKind, parkedAt: undefined }
   await ctx.db.patch(c._id, patch)

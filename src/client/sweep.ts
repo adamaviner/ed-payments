@@ -143,6 +143,14 @@ async function recheckProcessing(p: Payments, ctx: RunActionCtx & { scheduler: S
   const state = intentState(pi)
   if (state === 'open' || state === 'canceled') {
     const reason = pi.last_payment_error?.message ?? 'The bank payment failed.'
-    await ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason, declined: true, processorCheckoutId: pi.id, ...stripeDecline(pi.last_payment_error), now: Date.now() })
+    await ctx.runMutation(p.component.checkouts.settleFailed, {
+      id: c.id,
+      reason,
+      declined: true,
+      processorCheckoutId: pi.id,
+      ...stripeDecline(pi.last_payment_error),
+      verificationExpired: c.status === 'verifying',
+      now: Date.now(),
+    })
   }
 }

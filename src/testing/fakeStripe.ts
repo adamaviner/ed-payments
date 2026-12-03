@@ -531,10 +531,21 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
     /**
      * The buyer pays. A card is paid at once (checkout.session.completed, paid); a bank account is
      * accepted now and paid days later (completed unpaid, then async_payment_succeeded). Returns the webhook.
+     * A bank session paid with behaviour 'microdeposits' (not saving) is complete and unpaid with its PaymentIntent waiting
+     * for the payer to confirm two small deposits, as test mode's typed-in account did; a session verified instantly refuses it.
      */
     async pay(id: string, o: { eventId?: string; /** How the method a saving session keeps behaves when charged later. */ behaviour?: FakeMethodBehaviour } = {}) {
       const x = session(id)
       const ach = x.method === 'us_bank_account'
+      if (ach && !x.saves && o.behaviour === 'microdeposits') {
+        const options = (x.s as StripeSession & { payment_method_options?: { us_bank_account?: { verification_method?: string } } }).payment_method_options
+        if (options?.us_bank_account?.verification_method !== 'automatic') throw new Error(`fakeStripe: session ${id} takes instantly verified bank accounts only, so typed-in details are refused`)
+        const pi = newIntent(new URLSearchParams({ amount: String(x.s.amount_total ?? 0), 'metadata[app]': x.s.metadata?.app ?? '', 'metadata[checkoutId]': x.s.metadata?.checkoutId ?? '' }))
+        paymentIntents.set(pi.id, pi)
+        confirmWith(pi, makeMethod(null, 'microdeposits').id)
+        Object.assign(x.s, { status: 'complete', payment_status: 'unpaid', payment_intent: pi.id })
+        return await webhook(stripeEvent('checkout.session.completed-ach', { ...x.s }, o.eventId))
+      }
       x.s.status = 'complete'
       // A finished session knows the buyer's name, as checkout.session.completed carries it.
       const shown = x.s as StripeSession & { customer_details?: Record<string, unknown> | null }

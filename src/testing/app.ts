@@ -242,6 +242,7 @@ export const defined = app.defineModules({
           expiresAt: a.expiresAt,
           context: a.context ?? {},
           ui: 'embedded',
+          bankVerification: a.bankVerification,
         }),
     }),
     /** The same, made at the payer's press on the host's own form (Payment Element or Card Fields); replaces is the last press's checkout. */

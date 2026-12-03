@@ -39,8 +39,16 @@ function setup() {
     const res = await t.fetch(path, init)
     return { status: res.status, text: await res.text() }
   }
-  const buy = (a: { processor: 'stripe' | 'paypal'; method: 'card' | 'ach' | 'paypal'; amountCents?: number; email?: string; context?: unknown; expiresAt?: number; refId?: string }) =>
-    t.action(api.shop.buy, a)
+  const buy = (a: {
+    processor: 'stripe' | 'paypal'
+    method: 'card' | 'ach' | 'paypal'
+    amountCents?: number
+    email?: string
+    context?: unknown
+    expiresAt?: number
+    refId?: string
+    bankVerification?: 'instant' | 'microdeposits'
+  }) => t.action(api.shop.buy, a)
   const issues = () => t.query(api.shop.issues, {})
   const later = (ms: number) => vi.setSystemTime(Date.now() + ms)
   const stripeCheckout = async (o: { method?: 'card' | 'ach'; amountCents?: number; context?: unknown; refId?: string } = {}) => {
@@ -1664,6 +1672,74 @@ describe('payments waiting on micro-deposits (verifying)', () => {
     await s.post('/stripe/webhook', (await stripe.microdepositsExpire(a.pi))!)
     expect((await s.status(a.checkoutId)).status).toBe('failed')
     expect((await s.calls('onFailed')).map((c) => c.args)).toMatchObject([{ checkoutId: a.checkoutId, declineCode: 'verification_expired' }])
+  })
+
+  test('a hosted bank payment (redirect) typed in waits as verifying, the re-check finds it on its way; an embedded one Stripe gave up on fails verification_expired', async () => {
+    const s = setup()
+    const a = await s.buy({ processor: 'stripe', method: 'ach', refId: 'h1', bankVerification: 'microdeposits' })
+    const aSession = (await s.status(a.checkoutId)).processorCheckoutId!
+    expect(Object.fromEntries(stripe.calls.findLast((x) => x.path === '/v1/checkout/sessions')!.params)).toMatchObject({ 'payment_method_options[us_bank_account][verification_method]': 'automatic' })
+    await s.post('/stripe/webhook', await stripe.pay(aSession, { behaviour: 'microdeposits' }))
+    const aPi = (await s.status(a.checkoutId)).paymentRef!
+    expect(await s.status(a.checkoutId)).toMatchObject({ status: 'verifying', paymentRef: expect.stringMatching(/^pi_/) })
+    expect((await s.calls('onVerifying')).map((c) => c.args)).toMatchObject([{ checkoutId: a.checkoutId, paymentRef: aPi }])
+    const b = await s.t.action(api.shop.buyEmbedded, { processor: 'stripe', method: 'ach', refId: 'h2', bankVerification: 'microdeposits' })
+    await s.post('/stripe/webhook', await stripe.pay((await s.status(b.checkoutId)).processorCheckoutId!, { behaviour: 'microdeposits' }))
+    expect((await s.status(b.checkoutId)).status).toBe('verifying')
+    await stripe.verifyMicrodeposits(aPi)
+    await stripe.microdepositsExpire((await s.status(b.checkoutId)).paymentRef!)
+    s.later(7 * 60 * 60_000)
+    await s.t.action(internal.paymentsWorker.sweep, {})
+    expect([(await s.status(a.checkoutId)).status, (await s.status(b.checkoutId)).status]).toEqual(['processing', 'failed'])
+    expect(await s.calls('onProcessing')).toHaveLength(1)
+    expect((await s.calls('onFailed')).map((c) => c.args)).toMatchObject([{ checkoutId: b.checkoutId, declineCode: 'verification_expired', declined: false }])
+  })
+
+  test('a hosted payment waiting on micro-deposits settles from its PaymentIntent’s webhooks once the payer confirms, not six hours later', async () => {
+    const s = setup()
+    const a = await s.buy({ processor: 'stripe', method: 'ach', refId: 'h3', bankVerification: 'microdeposits' })
+    await s.post('/stripe/webhook', await stripe.pay((await s.status(a.checkoutId)).processorCheckoutId!, { behaviour: 'microdeposits' }))
+    const b = await s.buy({ processor: 'stripe', method: 'ach', refId: 'h4', bankVerification: 'microdeposits' })
+    await s.post('/stripe/webhook', await stripe.pay((await s.status(b.checkoutId)).processorCheckoutId!, { behaviour: 'microdeposits' }))
+    await s.post('/stripe/webhook', await stripe.verifyMicrodeposits((await s.status(a.checkoutId)).paymentRef!))
+    await s.post('/stripe/webhook', (await stripe.microdepositsExpire((await s.status(b.checkoutId)).paymentRef!))!)
+    expect([(await s.status(a.checkoutId)).status, (await s.status(b.checkoutId)).status]).toEqual(['processing', 'failed'])
+    expect((await s.calls('onFailed')).map((c) => c.args)).toMatchObject([{ checkoutId: b.checkoutId, declineCode: 'verification_expired' }])
+  })
+
+  test('a card paying a checkout a verifying one replaced closes the verifying one, cancels its payment at Stripe, and the host hears no failure', async () => {
+    const s = setup()
+    const card = await s.stripeCheckout({ refId: 'v1' })
+    const bank = await s.t.action(api.shop.buyOnPage, { processor: 'stripe', method: 'ach', refId: 'v1', bankVerification: 'microdeposits', replaces: card.checkoutId })
+    const pi = (await s.status(bank.checkoutId)).processorCheckoutId!
+    await s.post('/stripe/webhook', await stripe.confirm(pi, 'microdeposits'))
+    expect((await s.status(bank.checkoutId)).status).toBe('verifying')
+    await s.post('/stripe/webhook', await stripe.pay(card.sessionId))
+    expect(await s.status(card.checkoutId)).toMatchObject({ status: 'paid' })
+    expect((await s.status(bank.checkoutId)).status).toBe('abandoned')
+    expect(stripe.intent(pi).status).toBe('canceled')
+    await s.post('/stripe/webhook', await stripe.intentEvent(pi))
+    s.later(7 * 60 * 60_000)
+    await s.t.action(internal.paymentsWorker.sweep, {})
+    expect((await s.status(bank.checkoutId)).status).toBe('abandoned')
+    expect(await s.calls('onFailed')).toHaveLength(0)
+  })
+
+  test('a late payment on an expired checkout for the thing closes a hosted verifying one outside its chain and cancels the session’s PaymentIntent', async () => {
+    const s = setup()
+    const card = await s.stripeCheckout({ refId: 'v2' })
+    await s.post('/stripe/webhook', await stripe.expire(card.sessionId))
+    const bank = await s.buy({ processor: 'stripe', method: 'ach', refId: 'v2', bankVerification: 'microdeposits' })
+    await s.post('/stripe/webhook', await stripe.pay((await s.status(bank.checkoutId)).processorCheckoutId!, { behaviour: 'microdeposits' }))
+    const pi = (await s.status(bank.checkoutId)).paymentRef!
+    expect((await s.status(bank.checkoutId)).status).toBe('verifying')
+    await s.post('/stripe/webhook', await stripe.pay(card.sessionId))
+    expect((await s.status(card.checkoutId)).status).toBe('paid')
+    expect((await s.status(bank.checkoutId)).status).toBe('abandoned')
+    expect(stripe.intent(pi).status).toBe('canceled')
+    await s.post('/stripe/webhook', await stripe.intentEvent(pi))
+    expect((await s.status(bank.checkoutId)).status).toBe('abandoned')
+    expect(await s.calls('onFailed')).toHaveLength(0)
   })
 
   test('without bankVerification an on-page bank payment stays instant-only', async () => {

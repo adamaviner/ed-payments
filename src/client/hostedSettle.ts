@@ -42,7 +42,17 @@ export async function settleStripeSession(p: Payments, ctx: RunActionCtx, checko
     }
     if (now === 'open' || now === 'canceled') {
       const reason = fresh.last_payment_error?.message ?? 'The bank payment failed.'
-      return await ctx.runMutation(p.component.checkouts.settleFailed, { id: checkoutId, reason, processorCheckoutId: s.id, ...stripeDecline(fresh.last_payment_error), now: Date.now() })
+      // Back to needing a method, or canceled, after its payer was asked to confirm deposits: Stripe gave up on them (a
+      // checkout the library closed was abandoned first, so it isn't failed here).
+      const verificationExpired = (await ctx.runQuery(p.component.checkouts.get, { id: checkoutId }))?.status === 'verifying'
+      return await ctx.runMutation(p.component.checkouts.settleFailed, {
+        id: checkoutId,
+        reason,
+        processorCheckoutId: s.id,
+        ...stripeDecline(fresh.last_payment_error),
+        verificationExpired,
+        now: Date.now(),
+      })
     }
   }
   if (state === 'processing') return await closedAtProcessor(p, ctx, await ctx.runMutation(p.component.checkouts.markProcessing, { id: checkoutId, paymentRef: pi ?? undefined, now: Date.now() }))

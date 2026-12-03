@@ -93,7 +93,7 @@ async function begin(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown> & { r
     callbacks: await p.handles(),
     limits: await p.limits(ctx, 'start', a.payer.email, 1, a.limitKey),
     ...(save ? { scheduleId: save.scheduleId, schedulePeriod: save.schedulePeriod, stripeCustomerId: save.stripeCustomerId } : {}),
-    ...(microdeposits(a, save) ? { bankVerification: 'microdeposits' as const } : {}),
+    ...(microdeposits(a, !!save) ? { bankVerification: 'microdeposits' as const } : {}),
     now,
   }
   const made = await ctx.runMutation(p.component.checkouts.createForRef, { ...row, replaces: a.replaces })
@@ -113,8 +113,8 @@ async function begin(p: Payments, ctx: RunActionCtx, a: StartArgs<unknown> & { r
 }
 
 /** A Stripe bank payment the app let fall back to micro-deposits; one that saves its method for a schedule stays instant. */
-const microdeposits = (a: Pick<StartArgs<unknown>, 'processor' | 'method' | 'bankVerification'>, save?: { stripeCustomerId?: string }) =>
-  a.bankVerification === 'microdeposits' && a.processor === 'stripe' && a.method === 'ach' && !save
+export const microdeposits = (a: Pick<StartArgs<unknown>, 'processor' | 'method' | 'bankVerification'>, saves: boolean) =>
+  a.bankVerification === 'microdeposits' && a.processor === 'stripe' && a.method === 'ach' && !saves
 
 export async function startStripe(p: Payments, checkoutId: string, a: StartArgs<unknown>, returnUrl: string, cancelUrl: string, expiresAt: number, now: number, save?: { stripeCustomerId?: string }) {
   if (a.ui === 'onPage') {
@@ -130,7 +130,7 @@ export async function startStripe(p: Payments, checkoutId: string, a: StartArgs<
         offSession: false,
         types: [stripeMethodType(a.method === 'ach' ? 'ach' : 'card')],
         saveForLater: !!save?.stripeCustomerId,
-        bankVerification: microdeposits(a, save) ? 'microdeposits' : 'instant',
+        bankVerification: microdeposits(a, !!save) ? 'microdeposits' : 'instant',
       },
       { fetch: p.fetch, idempotencyKey: `checkout-${checkoutId}` },
     )
@@ -153,7 +153,7 @@ export async function startStripe(p: Payments, checkoutId: string, a: StartArgs<
       expiresAt,
       now,
       embedded,
-      bankVerification: microdeposits(a, save) ? 'microdeposits' : 'instant',
+      bankVerification: microdeposits(a, !!save) ? 'microdeposits' : 'instant',
       ...(save?.stripeCustomerId ? { customer: save.stripeCustomerId, saveForLater: true } : {}),
     },
     { fetch: p.fetch },

@@ -6,7 +6,7 @@ import { VERIFYING_SENTENCE, stripe } from '../core/stripe.js'
 import { ProcessorError, type Method, type Payer, type Processor, type Ref } from '../core/types.js'
 import type { Checkout, CheckoutStatus, NewRef, OnPagePayment, Payments, RunActionCtx, StartArgs } from './index.js'
 import { REUSABLE_INTENT, settleIntent } from './saved.js'
-import { createPaypalOrder, paypalPayment, startPaypal, startStripe } from './hosted.js'
+import { createPaypalOrder, microdeposits, paypalPayment, startPaypal, startStripe } from './hosted.js'
 import { cancel } from './hostedReturn.js'
 import { orderPaid, settlePaypalOrder } from './hostedSettle.js'
 import { anchorDayOf } from '../core/schedule.js'
@@ -138,7 +138,7 @@ async function reuseOrCloseChecked(p: Payments, ctx: RunActionCtx, c: Checkout, 
     c.payer.email === payer.email &&
     c.payer.name === payer.name &&
     c.returnUrl === p.url(want.returnPath) &&
-    c.bankVerification === (want.bankVerification === 'microdeposits' && want.method === 'ach' && want.processor === 'stripe' && !want.schedule ? 'microdeposits' : 'instant') &&
+    c.bankVerification === (microdeposits(want, !!want.schedule) ? 'microdeposits' : 'instant') &&
     sameValue(c.context, want.context ?? null) &&
     c.expiresAt > Date.now() + REUSE_MARGIN_MS
   if (same) {

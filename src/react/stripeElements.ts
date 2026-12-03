@@ -65,7 +65,7 @@ interface Confirm {
   confirmParams: { return_url: string; payment_method_data?: { billing_details: Payer } }
 }
 export type SetupIntent = { status: string; payment_method: string | { id: string } | null }
-export type PaymentIntent = { id?: string; status: string }
+export type PaymentIntent = { id?: string; status: string; next_action?: { type?: string } | null }
 export interface StripeJs {
   elements(o: StripeElementsOptions): Elements
   confirmSetup(o: Confirm): Promise<{ error?: StripeError; setupIntent?: SetupIntent }>

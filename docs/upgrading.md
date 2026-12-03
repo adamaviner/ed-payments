@@ -16,7 +16,8 @@ after upgrading, for the new event.
   has `bankVerification` and `verification` (`{ url, arrivesAt, deadline }`).
 - **`on.verifying`** (optional, `payments.args.verifying`): told once a payment starts waiting, with Stripe's
   `verifyUrl`, `arrivesAt` and `deadline`. Then `processing` and `paid` as for any bank payment, or `failed` with
-  `declineCode: 'verification_expired'` when Stripe gives up.
+  `declineCode: 'verification_expired'` when Stripe gives up. One that another payment for the thing beat (in another
+  tab) is closed as `abandoned` without `onFailed`, as an open checkout is.
 - **One payment per thing:** a `verifying` payment refuses a new start for the same thing: "This payment is waiting for you
   to confirm two small deposits in your bank account. Use the link in Stripe’s email to confirm them." (ConvexError data
   `{ code: 'verifying', message }`, so an app can reword it).

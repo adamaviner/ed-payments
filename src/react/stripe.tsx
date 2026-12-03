@@ -384,6 +384,9 @@ export interface StripeOnPagePaymentProps {
 /** Said when the app's start made the payment for the other processor's fields (the app's choice changed under the form). */
 export const WRONG_PROCESSOR = 'This payment can’t be paid here. Reload the page and try again.'
 
+/** A bank account typed in rather than connected: nothing is paid yet, and the return page says the payer has two small deposits to confirm. */
+const waitsOnMicrodeposits = (pi: PaymentIntent | undefined) => pi?.status === 'requires_action' && pi.next_action?.type === 'verify_with_microdeposits'
+
 /**
  * Confirms a new payment the app's start made, with the fields as the payer filled them in. Only the payer's own problem
  * (a declined card, a field Stripe refused) is Refused, keeping them here to try again. Anything else may have reached
@@ -398,7 +401,7 @@ async function confirmOnPage({ stripe, elements }: Form, onPage: Extract<OnPageP
     confirmParams: { return_url: onPage.returnUrl, ...billingFor(billing) },
   })
   if (stripeError && PAYERS_TO_FIX.has(stripeError.type ?? '')) refused(stripeError, 'The payment didn’t go through. Please try again.')
-  if (!stripeError && !outcomeOf(paymentIntent)) refused(undefined, 'The payment didn’t go through. Please try again.')
+  if (!stripeError && !outcomeOf(paymentIntent) && !waitsOnMicrodeposits(paymentIntent)) refused(undefined, 'The payment didn’t go through. Please try again.')
   if (stripeError) console.warn('payments: Stripe’s confirm answered an error that isn’t a decline; the return page asks how it stands:', stripeError)
   return paymentIntent ?? (stripeError?.payment_intent?.id ? { id: stripeError.payment_intent.id, status: '' } : undefined)
 }

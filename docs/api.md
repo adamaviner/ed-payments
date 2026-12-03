@@ -84,8 +84,10 @@ reads it at the return page or the sweep) and calls the optional `on.verifying` 
 page), `arrivesAt` (the deposits, ms) and `deadline` (10 days from the press). The sweep never expires or cancels a
 `verifying` checkout; it reads it again every six hours. Once the payer confirms, it goes `processing` (`onProcessing`),
 then `paid`; if Stripe gives up (time ran out, too many wrong tries: the payment back to needing a method, or canceled)
-it is `failed`, `onFailed` with `declineCode: 'verification_expired'`. The checkout view has `bankVerification` and
-`verification` (`{ url, arrivesAt, deadline }`).
+it is `failed`, `onFailed` with `declineCode: 'verification_expired'`. If another payment for the thing settles first (a
+checkout it replaced, paid in another tab), the `verifying` one is closed like any open checkout it beat: `abandoned`,
+its payment canceled at Stripe, no `onFailed`. On the app's page the form sends a payer who typed the account in to
+`returnUrl` as it does a paid one. The checkout view has `bankVerification` and `verification` (`{ url, arrivesAt, deadline }`).
 
 **One payment per thing.** A thing is this app's `ref` with its `purpose`, and it is paid once. `start` and
 `startScheduleCheckout` (every `ui`, `startOnPage` included) without `replaces` look at the thing's checkouts first, in the

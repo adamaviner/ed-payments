@@ -1343,6 +1343,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           now: number;
           processorCheckoutId?: string;
           reason: string;
+          verificationExpired?: boolean;
         },
         | { outcome: "failed" }
         | {

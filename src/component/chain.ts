@@ -147,12 +147,15 @@ export const counts = (x: Doc<'checkouts'>) => (x.status === 'paid' || x.status 
 
 /**
  * c's payment came first in its chain of presses: the others still open are closed, so the buyer's other tab can't pay
- * them (a payment that comes anyway is owed back). A starting schedule of theirs ends without telling the app, as for a
- * replaced one. One a PayPal capture holds right now is left to settle, and is owed back. Returns the ids closed, for the
- * client to close at the processor too (none: nothing).
+ * them (a payment that comes anyway is owed back). So is one waiting on micro-deposits, in the chain or (for a started
+ * payment) anywhere for the thing, as its payer could still confirm it and be debited a second time. A starting schedule
+ * of theirs ends without telling the app, as for a replaced one. One a PayPal capture holds right now is left to settle,
+ * and is owed back. Returns the ids closed, for the client to close at the processor too (none: nothing).
  */
 export async function closeChain(ctx: MutationCtx, c: Doc<'checkouts'>, now: number): Promise<{ closed?: string[] }> {
-  const open = (await chainOf(ctx, c)).filter((x) => (x.status === 'created' || x.status === 'pending') && !(x.captureClaimedAt !== undefined && now - x.captureClaimedAt < CAPTURE_CLAIM_MS))
+  const waiting = started(c) ? (await forThing(ctx, c, 'verifying').take(MAX_CHAIN)).filter((x) => x._id !== c._id && started(x)) : []
+  const chain = (await chainOf(ctx, c)).filter((x) => x.status === 'created' || x.status === 'pending' || x.status === 'verifying')
+  const open = [...new Map([...chain, ...waiting].map((x) => [x._id, x])).values()].filter((x) => !(x.captureClaimedAt !== undefined && now - x.captureClaimedAt < CAPTURE_CLAIM_MS))
   for (const x of open) {
     await ctx.db.patch(x._id, { status: 'abandoned', settledAt: now, closedBy: 'chain' })
     await scheduleAbandoned(ctx, x, now, { quiet: true })

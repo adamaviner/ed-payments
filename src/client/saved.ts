@@ -13,7 +13,7 @@ import { estimateProcessingFee } from '../core/fees.js'
 import type { Checkout, Payments, RunActionCtx } from './index.js'
 import { chargePaypalNow, paypalMethods, removePaypalMethod, verifyPaypalOwner } from './paypalVault.js'
 import { serverErrorText, withParam } from './util.js'
-import { saveForSchedule, settlePaypalOrder } from './hostedSettle.js'
+import { saveForSchedule, settlePaypalOrder, settleStripeSession } from './hostedSettle.js'
 
 export interface SavedMethod {
   /** Stripe's `pm_…`, or `paypal:<payment token id>` for a method in PayPal's vault. */
@@ -213,7 +213,8 @@ export async function settleIntent(p: Payments, ctx: RunActionCtx, c: Checkout, 
 
 /**
  * The checkouts settling a chain's first payment closed in the ledger (closeChain) are closed at Stripe too, so the
- * buyer's other tab can't pay them: a PaymentIntent canceled, a session expired. PayPal orders need nothing, as a closed
+ * buyer's other tab can't pay them: a PaymentIntent canceled, a session expired. A session that was waiting on
+ * micro-deposits is already complete, so its PaymentIntent is canceled instead. PayPal orders need nothing, as a closed
  * checkout's order is never captured. Best effort: a payment that comes anyway is owed back.
  */
 export async function closeAtProcessor(p: Payments, ctx: RunActionCtx, settled: object) {
@@ -223,6 +224,7 @@ export async function closeAtProcessor(p: Payments, ctx: RunActionCtx, settled: 
     if (c?.processor !== 'stripe' || !c.processorCheckoutId) continue
     try {
       if (c.kind === 'onPage') await stripe.cancelPaymentIntent(p.stripeKeys(), c.processorCheckoutId, { fetch: p.fetch })
+      else if (c.verification && c.paymentRef) await stripe.cancelPaymentIntent(p.stripeKeys(), c.paymentRef, { fetch: p.fetch })
       else await stripe.expireSession(p.stripeKeys(), c.processorCheckoutId, { fetch: p.fetch })
     } catch (err) {
       console.warn(`payments: couldn’t close ${c.processorCheckoutId} at Stripe after another payment in its chain came first: ${serverErrorText(err)}`)
@@ -504,8 +506,14 @@ export async function onIntentEvent(p: Payments, ctx: RunActionCtx, type: string
     console.warn(`payments: PaymentIntent ${pi.id} is tagged ${p.app} but no checkout has it`)
     return 'foreign'
   }
-  // A hosted checkout's PaymentIntent carries the tag too; its session's events settle it.
-  if (c.kind === 'hosted') return 'ignored'
+  // A hosted checkout's PaymentIntent carries the tag too; its session's events settle it, except one waiting on
+  // micro-deposits, whose session completed days before: its payer confirming them (or Stripe giving up) is heard only here.
+  if (c.kind === 'hosted') {
+    if (c.status !== 'verifying' || c.paymentRef !== pi.id || !c.processorCheckoutId) return 'ignored'
+    if (type !== 'payment_intent.processing' && type !== 'payment_intent.succeeded' && type !== 'payment_intent.payment_failed') return 'ignored'
+    await settleStripeSession(p, ctx, c.id, await stripe.retrieveSession(p.stripeKeys(), c.processorCheckoutId, { fetch: p.fetch }))
+    return 'handled'
+  }
   if (c.processorCheckoutId && c.processorCheckoutId !== pi.id) {
     console.warn(`payments: PaymentIntent ${pi.id} isn’t checkout ${c.id}’s (${c.processorCheckoutId})`)
     return 'ignored'
@@ -519,7 +527,15 @@ export async function onIntentEvent(p: Payments, ctx: RunActionCtx, type: string
   const reason = pi.last_payment_error?.message ?? (c.status === 'processing' ? 'The bank payment failed.' : 'The payment was declined.')
   // A payment waiting on micro-deposits has no payer on the page to try again: Stripe gave up on it (the component says why).
   if (c.status === 'processing' || c.status === 'verifying' || c.kind === 'offSession') {
-    await ctx.runMutation(p.component.checkouts.settleFailed, { id: c.id, reason, declined: true, processorCheckoutId: pi.id, ...stripeDecline(pi.last_payment_error), now: Date.now() })
+    await ctx.runMutation(p.component.checkouts.settleFailed, {
+      id: c.id,
+      reason,
+      declined: true,
+      processorCheckoutId: pi.id,
+      ...stripeDecline(pi.last_payment_error),
+      verificationExpired: c.status === 'verifying',
+      now: Date.now(),
+    })
   } else {
     await ctx.runMutation(p.component.checkouts.noteError, { id: c.id, error: reason })
   }
