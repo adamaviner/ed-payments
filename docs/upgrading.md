@@ -2,6 +2,18 @@
 
 What changed in each release, and what an app that uses the library has to do about it. Newest first.
 
+## v0.16.0
+
+Not breaking: nothing to change unless you want the history.
+
+- **Checkout timeline:** the library keeps what Stripe and PayPal said about each checkout (each webhook event's type, time,
+  a `kind` and the facts that matter: amount, fee, decline code and reason, refund id, dispute), never the payloads
+  (ADR 0003). `payments.timeline(ctx, ref)` reads one thing's checkouts, newest first, each with its `entries` oldest first
+  and `dashboardUrl` (the payment in Stripe's dashboard, its test side for test keys, or on PayPal). For admin pages
+  only: call it from a query gated by your own login. Types `CheckoutTimeline` and `TimelineEntry`.
+- **Older checkouts** have no entries (nothing is rebuilt from the processors); they still get `dashboardUrl` once paid.
+- **Cleanup:** an abandoned or failed checkout's timeline goes with it; a paid one's is kept, as the checkout is.
+
 ## v0.15.0
 
 Not breaking for an app that doesn't ask for micro-deposits; **register the Stripe webhooks again** (`npx ed-payments webhooks`)

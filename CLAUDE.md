@@ -22,7 +22,7 @@ the v0.2 plan ("own all payment paths, bids included").
 - No processor SDKs: Stripe and PayPal through `fetch`, so everything runs in Convex's default runtime.
   Look up the processors' current docs for every request shape; a new object the library reads gets a
   captured fixture and a line in `src/testing/contract.test.ts`.
-- Every new event the library handles goes in `STRIPE_EVENTS` / `PAYPAL_EVENTS` (the CLI registers those).
+- Every new event the library handles goes in `STRIPE_EVENTS` / `PAYPAL_EVENTS` (the CLI registers those), and in `core/timeline.ts`'s reductions if it is about a payment.
 - Every new public entry is rate-limited and gets a row in `src/client/api.test.ts`'s refusal table.
 - No `any`, no `@ts-ignore`, no lint suppression without a reason, no `.only` / `.skip`. Mark one-off
   code `remove-after: YYYY-MM-DD` with what to check.
@@ -45,6 +45,7 @@ the v0.2 plan ("own all payment paths, bids included").
   and `paidElsewhere`; declines and their codes: `src/core/declines.ts` (`declineOf`, `stripeDecline`)
 - The sweep's scans: `checkouts.due` (waiting checkouts), `offSessionDue` (off-session charges by last try), `processingDue`
   (payments on their way and those waiting on micro-deposits, `verifying`, every six hours; neither ever expires); a schedule the worker can't charge: `schedules.chargeNotMade` (`schedule_error`)
+- Checkout timeline (what processors said, facts only, ADR 0003): reduced in `src/core/timeline.ts`, kept by `events.finish` and read by `forRef` in `src/component/timeline.ts`, `Payments.timeline` with the dashboard link
 - Fakes: `src/testing/fake{Stripe,Paypal}.ts`; every route they answer and every webhook they make has a line in
   `src/testing/contract.test.ts` (`drift` in `src/testing/drift.ts`)
 

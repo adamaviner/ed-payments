@@ -185,9 +185,9 @@ describe('PayPal', () => {
     await post('/paypal/webhook', pp.approve(orderId))
     const capture = (await status(checkoutId)).paymentRef!
     const { refund, hook } = pp.refundInDashboard(capture, 700)
-    await post('/paypal/webhook', await hook)
-    await post('/paypal/webhook', await pp.dispute(capture, 'CREATED'))
-    await post('/paypal/webhook', await pp.dispute(capture, 'RESOLVED'))
+    await post('/paypal/webhook', hook)
+    await post('/paypal/webhook', pp.dispute(capture, 'CREATED'))
+    await post('/paypal/webhook', pp.dispute(capture, 'RESOLVED'))
     const lines = await timeline()
     expect(lines[0].entries.map((e) => e.kind)).toEqual(['approved', 'refunded', 'disputed', 'dispute_closed'])
     expect(lines[0].entries[1]).toMatchObject({ type: 'PAYMENT.CAPTURE.REFUNDED', refundId: refund.id, amountCents: 700 })

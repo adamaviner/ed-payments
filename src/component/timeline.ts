@@ -110,7 +110,19 @@ export const forRef = query({
           createdAt: c.createdAt,
           processorCheckoutId: c.processorCheckoutId ?? null,
           paymentRef: c.paymentRef ?? null,
-          entries: rows.map(({ _id, _creationTime, checkoutId, processor, ...e }) => e),
+          entries: rows.map((r) => ({
+            eventId: r.eventId,
+            type: r.type,
+            kind: r.kind,
+            at: r.at,
+            amountCents: r.amountCents,
+            feeCents: r.feeCents,
+            declineCode: r.declineCode,
+            declineReason: r.declineReason,
+            pendingReason: r.pendingReason,
+            refundId: r.refundId,
+            dispute: r.dispute,
+          })),
         }
       }),
     )
