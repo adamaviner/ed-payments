@@ -100,6 +100,7 @@ export const timelineKind = v.union(
   v.literal('refunded'),
   v.literal('refund_pending'),
   v.literal('refund_failed'),
+  v.literal('reversed'),
   v.literal('disputed'),
   v.literal('dispute_closed'),
 )
@@ -113,6 +114,7 @@ export const timelineFacts = {
   declineCode: v.optional(v.string()),
   declineReason: v.optional(v.string()),
   pendingReason: v.optional(v.string()),
+  reason: v.optional(v.string()),
   refundId: v.optional(v.string()),
   dispute: v.optional(v.object({ id: v.string(), status: v.optional(v.string()), reason: v.optional(v.string()), outcome: v.optional(v.string()) })),
 }
@@ -223,6 +225,7 @@ export default defineSchema({
     .index('by_paymentRef', ['paymentRef'])
     .index('by_ref', ['ref.type', 'ref.id'])
     .index('by_app_ref_purpose_status', ['app', 'ref.type', 'ref.id', 'purpose', 'status'])
+    .index('by_app_ref_createdAt', ['app', 'ref.type', 'ref.id', 'createdAt'])
     .index('by_createdAt', ['createdAt'])
     .index('by_status_createdAt', ['status', 'createdAt'])
     .index('by_retryOf', ['retryOf'])

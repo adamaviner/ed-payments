@@ -19,7 +19,7 @@ import {
 import type { StripeCharge, StripeDispute, StripeEvent, StripeRefund, StripeSession } from '../core/stripe.js'
 import { STRIPE_API_VERSION, STRIPE_EVENTS, parseStripeEvent, paymentIntentId, stripe, verifyStripeSignature, type StripePaymentIntent } from '../core/stripe.js'
 import { ProcessorError, parseTag } from '../core/types.js'
-import { paypalTimeline, stripeTimeline, type TimelineNote } from '../core/timeline.js'
+import { REVERSED_REASON, paypalTimeline, stripeTimeline, type TimelineNote } from '../core/timeline.js'
 import type { Payments, RunActionCtx } from './index.js'
 import { onIntentEvent } from './saved.js'
 import { capturePaypal, settlePaypalOrder, settleStripeSession } from './hostedSettle.js'
@@ -62,12 +62,25 @@ const refusesRequest = (err: unknown): err is ProcessorError => err instanceof P
 
 const text = (status: number, body: string) => new Response(body, { status })
 
+/**
+ * The timeline is history for people, kept after the event was acted on and in its own transaction: a failure there is
+ * logged and the event stays handled, as nothing about money depends on it.
+ */
+async function keepInTimeline(p: Payments, ctx: RunActionCtx, processor: 'stripe' | 'paypal', eventId: string, note: TimelineNote & { app: string; type: string }) {
+  try {
+    await ctx.runMutation(p.component.timeline.record, { processor, eventId, note })
+  } catch (err) {
+    console.error(`payments: ${processor} event ${eventId} (${note.type}) was handled but not added to its checkout's timeline: ${serverErrorText(err)}`)
+  }
+}
+
 /** `note` is what the event says about a checkout, kept in its timeline once the event was acted on. */
 async function once(p: Payments, ctx: RunActionCtx, processor: 'stripe' | 'paypal', id: string, type: string, note: TimelineNote | null, act: () => Promise<Outcome>): Promise<Response> {
   if ((await ctx.runMutation(p.component.events.begin, { processor, eventId: id, type, now: Date.now() })) === 'seen') return text(200, 'Already handled')
   try {
     const outcome = await act()
-    await ctx.runMutation(p.component.events.finish, { processor, eventId: id, outcome, note: note ? { app: p.app, type, ...note } : undefined })
+    await ctx.runMutation(p.component.events.finish, { processor, eventId: id, outcome })
+    if (note && outcome !== 'foreign') await keepInTimeline(p, ctx, processor, id, { app: p.app, type, ...note })
     return text(200, outcome)
   } catch (err) {
     console.error(`payments: ${processor} event ${id} (${type}) failed, the processor will retry: ${serverErrorText(err)}`)
@@ -302,7 +315,7 @@ async function actOnPaypal(p: Payments, ctx: RunActionCtx, event: PaypalEvent): 
         amountCents: amount,
         state: paypalRefundState(r.status),
         refundId: tag?.app === p.app ? tag.id : undefined,
-        reason: event.event_type === 'PAYMENT.CAPTURE.REVERSED' ? 'Reversed by PayPal' : undefined,
+        reason: event.event_type === 'PAYMENT.CAPTURE.REVERSED' ? REVERSED_REASON : undefined,
         now: Date.now(),
       })
       return res === 'foreign' ? 'foreign' : 'handled'

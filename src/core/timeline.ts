@@ -11,9 +11,10 @@ import { parseTag } from './types.js'
 /**
  * paid: the money is in. pending: on its way, or waiting on the payer (a bank payment, 3-D Secure, a PayPal hold). approved:
  * the PayPal buyer approved, not yet captured. failed: refused. expired: nobody paid in time. refunded / refund_pending /
- * refund_failed: one refund and how it stands. disputed / dispute_closed: a chargeback opened, and decided.
+ * refund_failed: one refund and how it stands. reversed: PayPal took the payment back itself (a chargeback it settled, a
+ * reversal), not a refund anyone sent. disputed / dispute_closed: a chargeback opened, and decided.
  */
-export type TimelineKind = 'paid' | 'pending' | 'approved' | 'failed' | 'expired' | 'refunded' | 'refund_pending' | 'refund_failed' | 'disputed' | 'dispute_closed'
+export type TimelineKind = 'paid' | 'pending' | 'approved' | 'failed' | 'expired' | 'refunded' | 'refund_pending' | 'refund_failed' | 'reversed' | 'disputed' | 'dispute_closed'
 
 export interface TimelineDispute {
   id: string
@@ -36,6 +37,8 @@ export interface TimelineFacts {
   declineReason?: string
   /** Why a payment waits (PayPal's hold reason). */
   pendingReason?: string
+  /** Why, in words, when the kind alone doesn't say (a reversal's 'Reversed by PayPal', as the ledger words it). */
+  reason?: string
   refundId?: string
   dispute?: TimelineDispute
 }
@@ -53,6 +56,9 @@ export interface TimelineNote {
 }
 
 const opt = <K extends string, V>(key: K, value: V | null | undefined): Partial<Record<K, V>> => (value === null || value === undefined || value === '' ? {} : ({ [key]: value } as Record<K, V>))
+
+/** The ledger's word for a reversal (webhooks.ts), so the timeline and the refunds list say it alike. */
+export const REVERSED_REASON = 'Reversed by PayPal'
 
 const ownTag = (app: string, metadata: { app?: string; checkoutId?: string } | null | undefined) => (metadata?.app === app ? metadata.checkoutId : undefined)
 
@@ -175,8 +181,10 @@ export function paypalTimeline(app: string, event: PaypalEvent, now: number): Ti
       const r = event.resource as unknown as PaypalRefund
       const captureId = refundCaptureId(r)
       if (!captureId) return null
+      const facts = { at, ...opt('amountCents', moneyCents(r.amount)), refundId: r.id }
+      if (event.event_type === 'PAYMENT.CAPTURE.REVERSED') return { lookup: { paymentRef: captureId }, facts: { kind: 'reversed', ...facts, reason: REVERSED_REASON } }
       const kind = r.status === 'FAILED' || r.status === 'CANCELLED' ? 'refund_failed' : r.status === 'PENDING' ? 'refund_pending' : 'refunded'
-      return { lookup: { paymentRef: captureId }, facts: { kind, at, ...opt('amountCents', moneyCents(r.amount)), refundId: r.id } }
+      return { lookup: { paymentRef: captureId }, facts: { kind, ...facts } }
     }
     case 'CUSTOMER.DISPUTE.CREATED':
     case 'CUSTOMER.DISPUTE.RESOLVED': {
@@ -201,7 +209,8 @@ export function paypalTimeline(app: string, event: PaypalEvent, now: number): Ti
 /** The payment on the processor's own site, for staff: Stripe's dashboard (its test side for test keys), PayPal's activity page. */
 export function dashboardUrl(c: { processor: 'stripe' | 'paypal'; paymentRef?: string | null; processorCheckoutId?: string | null }, o: { stripeLive: boolean; paypalApiBase: string }): string | null {
   if (c.processor === 'stripe') {
-    const pi = c.paymentRef ?? (c.processorCheckoutId?.startsWith('pi_') ? c.processorCheckoutId : null)
+    // Only a PaymentIntent has a payments page; a session id there would be Stripe's "not found".
+    const pi = [c.paymentRef, c.processorCheckoutId].find((id) => id?.startsWith('pi_'))
     return pi ? `https://dashboard.stripe.com/${o.stripeLive ? '' : 'test/'}payments/${encodeURIComponent(pi)}` : null
   }
   return c.paymentRef ? `${o.paypalApiBase.includes('sandbox') ? 'https://www.sandbox.paypal.com' : 'https://www.paypal.com'}/activity/payment/${encodeURIComponent(c.paymentRef)}` : null
