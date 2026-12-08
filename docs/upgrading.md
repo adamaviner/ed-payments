@@ -8,9 +8,11 @@ Not breaking: nothing to change unless you want the history.
 
 - **Checkout timeline:** the library keeps what Stripe and PayPal said about each checkout (each webhook event's type, time,
   a `kind` and the facts that matter: amount, fee, decline code and reason, refund id, dispute), never the payloads
-  (ADR 0003). `payments.timeline(ctx, ref)` reads one thing's checkouts, newest first, each with its `entries` oldest first
-  and `dashboardUrl` (the payment in Stripe's dashboard, its test side for test keys, or on PayPal). For admin pages
-  only: call it from a query gated by your own login. Types `CheckoutTimeline` and `TimelineEntry`.
+  (ADR 0003). `payments.timeline(ctx, ref)` returns `{ checkouts, truncated }`: one thing's checkouts, newest first (up to
+  50), each with its `entries` oldest first (up to 100), its own `truncated` and `dashboardUrl` (the payment in Stripe's
+  dashboard, its test side for test keys, or on PayPal); a `truncated` says a cap cut the read. Kinds include `reversed`
+  (PayPal took the payment back, with `reason`). For admin pages only: call it from a query gated by your own login.
+  Types `RefTimeline`, `CheckoutTimeline` and `TimelineEntry`.
 - **Older checkouts** have no entries (nothing is rebuilt from the processors); they still get `dashboardUrl` once paid.
 - **Cleanup:** an abandoned or failed checkout's timeline goes with it; a paid one's is kept, as the checkout is.
 

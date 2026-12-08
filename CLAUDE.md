@@ -45,7 +45,7 @@ the v0.2 plan ("own all payment paths, bids included").
   and `paidElsewhere`; declines and their codes: `src/core/declines.ts` (`declineOf`, `stripeDecline`)
 - The sweep's scans: `checkouts.due` (waiting checkouts), `offSessionDue` (off-session charges by last try), `processingDue`
   (payments on their way and those waiting on micro-deposits, `verifying`, every six hours; neither ever expires); a schedule the worker can't charge: `schedules.chargeNotMade` (`schedule_error`)
-- Checkout timeline (what processors said, facts only, ADR 0003): reduced in `src/core/timeline.ts`, kept by `events.finish` and read by `forRef` in `src/component/timeline.ts`, `Payments.timeline` with the dashboard link
+- Checkout timeline (what processors said, facts only, ADR 0003): reduced in `src/core/timeline.ts`, kept by `record` (its own mutation after `events.finish`, called from `client/webhooks.ts` `once`) and read by `forRef` in `src/component/timeline.ts`, `Payments.timeline` with the dashboard link
 - Fakes: `src/testing/fake{Stripe,Paypal}.ts`; every route they answer and every webhook they make has a line in
   `src/testing/contract.test.ts` (`drift` in `src/testing/drift.ts`)
 
