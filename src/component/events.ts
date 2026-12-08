@@ -4,6 +4,7 @@
 import { v } from 'convex/values'
 import { mutation } from './_generated/server.js'
 import { eventOutcome, processor } from './schema.js'
+import { recordTimeline, timelineNote } from './timeline.js'
 
 export const begin = mutation({
   args: { processor, eventId: v.string(), type: v.string(), now: v.number() },
@@ -20,14 +21,16 @@ export const begin = mutation({
 })
 
 export const finish = mutation({
-  args: { processor, eventId: v.string(), outcome: eventOutcome },
+  /** note: what the event said about a checkout, for its timeline (core/timeline.ts); kept unless the event was foreign. */
+  args: { processor, eventId: v.string(), outcome: eventOutcome, note: v.optional(timelineNote) },
   returns: v.null(),
-  handler: async (ctx, { processor, eventId, outcome }) => {
+  handler: async (ctx, { processor, eventId, outcome, note }) => {
     const row = await ctx.db
       .query('events')
       .withIndex('by_processor_eventId', (q) => q.eq('processor', processor).eq('eventId', eventId))
       .first()
     if (row && row.outcome !== outcome) await ctx.db.patch(row._id, { outcome })
+    if (note && outcome !== 'foreign') await recordTimeline(ctx, processor, eventId, note)
     return null
   },
 })

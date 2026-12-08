@@ -24,6 +24,7 @@ import type * as schedulePeriods from "../schedulePeriods.js";
 import type * as scheduleView from "../scheduleView.js";
 import type * as schedules from "../schedules.js";
 import type * as settings from "../settings.js";
+import type * as timeline from "../timeline.js";
 
 import type {
   ApiFromModules,
@@ -49,6 +50,7 @@ const fullApi: ApiFromModules<{
   scheduleView: typeof scheduleView;
   schedules: typeof schedules;
   settings: typeof settings;
+  timeline: typeof timeline;
 }> = anyApi as any;
 
 /**

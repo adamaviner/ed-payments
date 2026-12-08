@@ -1589,6 +1589,41 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           eventId: string;
+          note?: {
+            app: string;
+            facts: {
+              amountCents?: number;
+              at: number;
+              declineCode?: string;
+              declineReason?: string;
+              dispute?: {
+                id: string;
+                outcome?: string;
+                reason?: string;
+                status?: string;
+              };
+              feeCents?: number;
+              kind:
+                | "paid"
+                | "pending"
+                | "approved"
+                | "failed"
+                | "expired"
+                | "refunded"
+                | "refund_pending"
+                | "refund_failed"
+                | "disputed"
+                | "dispute_closed";
+              pendingReason?: string;
+              refundId?: string;
+            };
+            lookup: {
+              checkoutId?: string;
+              paymentRef?: string;
+              processorCheckoutId?: string;
+            };
+            type: string;
+          };
           outcome: "received" | "handled" | "ignored" | "foreign";
           processor: "stripe" | "paypal";
         },
@@ -2486,6 +2521,60 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { retentionDays: number },
         null,
+        Name
+      >;
+    };
+    timeline: {
+      forRef: FunctionReference<
+        "query",
+        "internal",
+        { app: string; ref: { id: string; type: string } },
+        Array<{
+          amountCents: number;
+          checkoutId: string;
+          createdAt: number;
+          entries: Array<{
+            amountCents?: number;
+            at: number;
+            declineCode?: string;
+            declineReason?: string;
+            dispute?: {
+              id: string;
+              outcome?: string;
+              reason?: string;
+              status?: string;
+            };
+            eventId: string;
+            feeCents?: number;
+            kind:
+              | "paid"
+              | "pending"
+              | "approved"
+              | "failed"
+              | "expired"
+              | "refunded"
+              | "refund_pending"
+              | "refund_failed"
+              | "disputed"
+              | "dispute_closed";
+            pendingReason?: string;
+            refundId?: string;
+            type: string;
+          }>;
+          method: "card" | "ach" | "paypal";
+          paymentRef: string | null;
+          processor: "stripe" | "paypal";
+          processorCheckoutId: string | null;
+          status:
+            | "created"
+            | "pending"
+            | "verifying"
+            | "processing"
+            | "paid"
+            | "failed"
+            | "abandoned"
+            | "refund_needed";
+        }>,
         Name
       >;
     };

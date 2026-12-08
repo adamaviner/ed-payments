@@ -301,6 +301,7 @@ export const defined = app.defineModules({
       handler: async (ctx, { refundId, skipApproval }): Promise<string | null> => (await payments.sendRefund(ctx, refundId, { skipApproval, by: 'admin' }))?.status ?? null,
     }),
     openRefunds: app.query({ args: {}, handler: async (ctx) => await payments.openRefunds(ctx) }),
+    timeline: app.query({ args: { ref: v.object({ type: v.string(), id: v.string() }) }, handler: async (ctx, { ref }) => await payments.timeline(ctx, ref) }),
     refundsFor: app.query({ args: { checkoutId: v.string() }, handler: async (ctx, { checkoutId }) => await payments.refundsFor(ctx, checkoutId) }),
     issues: app.query({ args: {}, handler: async (ctx) => await ctx.runQuery(app.components.payments.issues.unreported, {}) }),
   },

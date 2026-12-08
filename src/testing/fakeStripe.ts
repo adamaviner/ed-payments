@@ -440,7 +440,8 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
 
   /** The request a test posts to the app's webhook route, signed like Stripe's. */
   async function webhook(event: StripeEvent, o: { secret?: string; at?: number } = {}): Promise<RequestInit> {
-    const body = JSON.stringify(event)
+    // Stripe dates an event when it happens and sends it then; a fixture's own date is long past.
+    const body = JSON.stringify({ ...event, created: Math.floor((o.at ?? Date.now()) / 1000) })
     const signature = await signStripePayload(body, o.secret ?? webhookSecret, Math.floor((o.at ?? Date.now()) / 1000))
     return { method: 'POST', body, headers: { 'stripe-signature': signature, 'content-type': 'application/json' } }
   }

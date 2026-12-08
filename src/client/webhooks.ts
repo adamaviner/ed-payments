@@ -19,6 +19,7 @@ import {
 import type { StripeCharge, StripeDispute, StripeEvent, StripeRefund, StripeSession } from '../core/stripe.js'
 import { STRIPE_API_VERSION, STRIPE_EVENTS, parseStripeEvent, paymentIntentId, stripe, verifyStripeSignature, type StripePaymentIntent } from '../core/stripe.js'
 import { ProcessorError, parseTag } from '../core/types.js'
+import { paypalTimeline, stripeTimeline, type TimelineNote } from '../core/timeline.js'
 import type { Payments, RunActionCtx } from './index.js'
 import { onIntentEvent } from './saved.js'
 import { capturePaypal, settlePaypalOrder, settleStripeSession } from './hostedSettle.js'
@@ -61,11 +62,12 @@ const refusesRequest = (err: unknown): err is ProcessorError => err instanceof P
 
 const text = (status: number, body: string) => new Response(body, { status })
 
-async function once(p: Payments, ctx: RunActionCtx, processor: 'stripe' | 'paypal', id: string, type: string, act: () => Promise<Outcome>): Promise<Response> {
+/** `note` is what the event says about a checkout, kept in its timeline once the event was acted on. */
+async function once(p: Payments, ctx: RunActionCtx, processor: 'stripe' | 'paypal', id: string, type: string, note: TimelineNote | null, act: () => Promise<Outcome>): Promise<Response> {
   if ((await ctx.runMutation(p.component.events.begin, { processor, eventId: id, type, now: Date.now() })) === 'seen') return text(200, 'Already handled')
   try {
     const outcome = await act()
-    await ctx.runMutation(p.component.events.finish, { processor, eventId: id, outcome })
+    await ctx.runMutation(p.component.events.finish, { processor, eventId: id, outcome, note: note ? { app: p.app, type, ...note } : undefined })
     return text(200, outcome)
   } catch (err) {
     console.error(`payments: ${processor} event ${id} (${type}) failed, the processor will retry: ${serverErrorText(err)}`)
@@ -83,7 +85,7 @@ export async function handleStripeWebhook(p: Payments, ctx: RunActionCtx, reques
   const event = parseStripeEvent(body)
   if (!event) return text(400, 'Not a Stripe event')
   noteApiVersion(event.api_version)
-  return await once(p, ctx, 'stripe', event.id, event.type, async () => {
+  return await once(p, ctx, 'stripe', event.id, event.type, stripeTimeline(p.app, event), async () => {
     const outcome = await actOnStripe(p, ctx, event)
     // An event of a kind the library handles, for one of this app's objects, is the library's alone.
     const ours = outcome === 'handled' || (outcome === 'ignored' && KNOWN.has(event.type))
@@ -251,7 +253,7 @@ export async function handlePaypalWebhook(p: Payments, ctx: RunActionCtx, reques
     return text(500, 'Couldn’t verify; will be retried')
   }
   if (!verified) return await refuse(p, ctx, 'paypal', 'bad signature', 'Bad signature')
-  return await once(p, ctx, 'paypal', event.id, event.event_type, async () => await actOnPaypal(p, ctx, event))
+  return await once(p, ctx, 'paypal', event.id, event.event_type, paypalTimeline(p.app, event, Date.now()), async () => await actOnPaypal(p, ctx, event))
 }
 
 /** The checkout a PayPal object belongs to: by this app's tag first, else by the order id. */
