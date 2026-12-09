@@ -33,7 +33,7 @@ The README has the "Adopt in 5 steps" set-up, `docs/api.md` the API and `docs/up
    `expired`, `cancelled` or `replaced`, information only: act whenever it is the checkout your records hold as the
    latest for the thing, whatever the reason, since a replacing start can fail). Use `payments.args.*` as their `args`.
 6. **Who may do what is the app's.** Gate your own actions (`setupPaymentMethod`, `setupPaypalMethod`,
-   `savePaypalMethod`, `removeSavedMethod`, `chargeSaved`, `retryOnSession`, `retryWithPaypal`, and every schedule function, `changeScheduleMethod` included) with your own login; the admin functions go through `authorize.admin` (and `authorize.request` for those who may only ask for refunds, `authorize.stepUp` for a second check before a refund is approved or sent).
+   `savePaypalMethod`, `removeSavedMethod`, `chargeSaved`, `retryOnSession`, `retryWithPaypal`, and every schedule function, `changeScheduleMethod` included) with your own login, and the reads too (`timeline`, `forRef`, `refundsFor`: what a payer paid and why it failed is for staff); the admin functions go through `authorize.admin` (and `authorize.request` for those who may only ask for refunds, `authorize.stepUp` for a second check before a refund is approved or sent).
    A `stripeCustomerId` passed to adopt an existing Customer must come from your own records, never
    from the browser: the library records it as that owner's for good. `authorize.stepUp` is a query: it can
    say "checked recently" (your own record of a passkey a few minutes ago), not spend a one-time proof, and it

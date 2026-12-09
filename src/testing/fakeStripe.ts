@@ -440,7 +440,8 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
 
   /** The request a test posts to the app's webhook route, signed like Stripe's. */
   async function webhook(event: StripeEvent, o: { secret?: string; at?: number } = {}): Promise<RequestInit> {
-    const body = JSON.stringify(event)
+    // Stripe dates an event when it happens and sends it then; a fixture's own date is long past.
+    const body = JSON.stringify({ ...event, created: Math.floor((o.at ?? Date.now()) / 1000) })
     const signature = await signStripePayload(body, o.secret ?? webhookSecret, Math.floor((o.at ?? Date.now()) / 1000))
     return { method: 'POST', body, headers: { 'stripe-signature': signature, 'content-type': 'application/json' } }
   }
@@ -664,6 +665,15 @@ export function fakeStripe({ webhookSecret = FAKE_STRIPE_WEBHOOK_SECRET, fallbac
         },
       })
       return await intentEvent(pi)
+    },
+    /** The payment_intent event Stripe also sends for a hosted session's payment: succeeded, processing or payment_failed, as its PaymentIntent stands. */
+    async sessionIntentEvent(id: string) {
+      const x = session(id)
+      const pi = typeof x.s.payment_intent === 'string' ? paymentIntents.get(x.s.payment_intent) : undefined
+      if (pi) return await intentEvent(pi)
+      const expandedIntent = expanded(x).payment_intent as unknown as StripePaymentIntent | null
+      if (!expandedIntent) throw new Error(`fakeStripe: session ${id} has no PaymentIntent yet`)
+      return await intentEvent({ ...expandedIntent, latest_charge: `ch_${expandedIntent.id}` })
     },
     /** The webhook for where a PaymentIntent stands now (e.g. a redelivery). */
     intentEvent: (id: string, eventId?: string) => intentEvent(intent(id), eventId),

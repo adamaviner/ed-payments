@@ -1,23 +1,27 @@
 // What grows with use and when it goes. Paid and refund_needed checkouts and every refund are kept
 // forever: they are the financial record. Abandoned and failed checkouts go after the retention
-// (default 90 days), webhook events and the PayPal orders checkouts moved on from after 30 days, resolved issues after 180 days, rate-limit
+// (default 90 days) with their timelines, webhook events and the PayPal orders checkouts moved on from after 30 days, resolved issues after 180 days, rate-limit
 // counters after a day. Customers and their saved-method rows are kept: one per payer, small, and
 // the record of which methods were declined.
 import { v } from 'convex/values'
 import { mutation } from './_generated/server.js'
 import { readSettings } from './settings.js'
+import { deleteTimeline } from './timeline.js'
 
 const DAY = 24 * 60 * 60 * 1000
 export const EVENT_DAYS = 30
 export const RESOLVED_ISSUE_DAYS = 180
+/** Timeline rows deleted a run at most, whatever the checkout batch: a checkout's timeline can be long. */
+const TIMELINE_BATCH = 1000
 
 export const cleanup = mutation({
-  args: { now: v.number(), batch: v.optional(v.number()) },
+  args: { now: v.number(), batch: v.optional(v.number()), timelineBatch: v.optional(v.number()) },
   returns: v.object({ deleted: v.number(), more: v.boolean() }),
-  handler: async (ctx, { now, batch = 200 }) => {
+  handler: async (ctx, { now, batch = 200, timelineBatch = TIMELINE_BATCH }) => {
     const { retentionDays } = await readSettings(ctx)
     let deleted = 0
     let more = false
+    let timelineLeft = timelineBatch
     for (const status of ['abandoned', 'failed'] as const) {
       // expiresAt is never later than a checkout's end, so "expired before the cutoff" is old enough.
       const old = await ctx.db
@@ -36,11 +40,22 @@ export const cleanup = mutation({
           .query('refunds')
           .withIndex('by_checkout', (q) => q.eq('checkoutId', c._id))
           .first()
-        if (refund) await ctx.db.patch(c._id, { parkedAt: now })
-        else {
-          await ctx.db.delete(c._id)
-          deleted++
+        if (refund) {
+          await ctx.db.patch(c._id, { parkedAt: now })
+          continue
         }
+        if (timelineLeft === 0) {
+          more = true
+          break
+        }
+        const timeline = await deleteTimeline(ctx, c._id, timelineLeft)
+        timelineLeft -= timeline.deleted
+        if (!timeline.done) {
+          more = true
+          continue
+        }
+        await ctx.db.delete(c._id)
+        deleted++
       }
       more ||= old.length === batch
     }

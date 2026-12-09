@@ -202,6 +202,7 @@ describe('fake Stripe answers in Stripe’s shapes', () => {
       stripe.fetch(`${S}/v1/checkout/sessions`, post({ 'line_items[0][price_data][unit_amount]': '2500', client_reference_id: 'c1', 'metadata[app]': 'a', 'metadata[checkoutId]': 'c1', ...extra }))
     const card = (await json(await make())) as { id: string }
     expect(stripeHook(await stripe.pay(card.id), 'checkout.session.completed')).toEqual([])
+    expect(stripeHook(await stripe.sessionIntentEvent(card.id), 'payment_intent.succeeded', AUTOMATIC_METHODS_FIELDS)).toEqual([])
     const bank = (await json(await make({ 'allowed_payment_method_types[0]': 'us_bank_account' }))) as { id: string }
     expect(stripeHook(await stripe.pay(bank.id), 'checkout.session.completed-ach')).toEqual([])
     expect(stripeHook(await stripe.settleBank(bank.id, true), 'checkout.session.async_payment_succeeded')).toEqual([])

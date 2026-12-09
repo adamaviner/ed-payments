@@ -90,6 +90,35 @@ export const refundOrigin = v.union(v.literal('requested'), v.literal('needed'),
  */
 export const refundStatus = v.union(v.literal('requested'), v.literal('approved'), v.literal('sending'), v.literal('sent'), v.literal('failed'), v.literal('manual'), v.literal('dismissed'))
 
+/** core/timeline.ts TimelineKind. */
+export const timelineKind = v.union(
+  v.literal('paid'),
+  v.literal('pending'),
+  v.literal('approved'),
+  v.literal('failed'),
+  v.literal('expired'),
+  v.literal('refunded'),
+  v.literal('refund_pending'),
+  v.literal('refund_failed'),
+  v.literal('reversed'),
+  v.literal('disputed'),
+  v.literal('dispute_closed'),
+)
+
+/** What a processor event said about a checkout (core/timeline.ts TimelineFacts): never its payload. */
+export const timelineFacts = {
+  kind: timelineKind,
+  at: v.number(),
+  amountCents: v.optional(v.number()),
+  feeCents: v.optional(v.number()),
+  declineCode: v.optional(v.string()),
+  declineReason: v.optional(v.string()),
+  pendingReason: v.optional(v.string()),
+  reason: v.optional(v.string()),
+  refundId: v.optional(v.string()),
+  dispute: v.optional(v.object({ id: v.string(), status: v.optional(v.string()), reason: v.optional(v.string()), outcome: v.optional(v.string()) })),
+}
+
 export const eventOutcome = v.union(v.literal('received'), v.literal('handled'), v.literal('ignored'), v.literal('foreign'))
 
 export const issueKind = v.union(
@@ -196,6 +225,7 @@ export default defineSchema({
     .index('by_paymentRef', ['paymentRef'])
     .index('by_ref', ['ref.type', 'ref.id'])
     .index('by_app_ref_purpose_status', ['app', 'ref.type', 'ref.id', 'purpose', 'status'])
+    .index('by_app_ref_createdAt', ['app', 'ref.type', 'ref.id', 'createdAt'])
     .index('by_createdAt', ['createdAt'])
     .index('by_status_createdAt', ['status', 'createdAt'])
     .index('by_retryOf', ['retryOf'])
@@ -412,6 +442,20 @@ export default defineSchema({
     receivedAt: v.number(),
     outcome: eventOutcome,
   }).index('by_processor_eventId', ['processor', 'eventId']),
+
+  /**
+   * Each checkout's history as the processors told it, one row per webhook event about it (timeline.ts), the facts only.
+   * Kept as long as its checkout: forever for a paid one, deleted with an abandoned or failed one at cleanup.
+   */
+  timeline: defineTable({
+    checkoutId: v.id('checkouts'),
+    processor,
+    eventId: v.string(),
+    type: v.string(),
+    ...timelineFacts,
+  })
+    .index('by_checkout_at', ['checkoutId', 'at'])
+    .index('by_processor_eventId', ['processor', 'eventId']),
 
   /** Differences from the processors, disputes and failed callbacks, for a person to look at. One open per key and kind. */
   issues: defineTable({

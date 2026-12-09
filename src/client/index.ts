@@ -42,6 +42,7 @@ import {
 } from '../core/fees.js'
 import { PAYPAL_LIVE_API, PAYPAL_SANDBOX_API, paypalToken, type PaypalKeys } from '../core/paypal.js'
 import type { StripeKeys } from '../core/stripe.js'
+import { dashboardUrl } from '../core/timeline.js'
 import type { BankVerification } from '../core/savedMethods.js'
 import { accountFingerprint, decryptToken, encryptToken } from '../core/tokenCrypt.js'
 import { ProcessorError, type Fetch, type Method, type Payer, type Processor, type Ref, type SavedMethodKind } from '../core/types.js'
@@ -381,6 +382,14 @@ export type CheckoutStatus = Checkout['status']
 /** Stripe's page where the payer confirms the two small deposits, when they arrive and when Stripe gives up (ms). */
 export type Verification = { url: string; arrivesAt: number; deadline: number }
 export type RefundView = FunctionReturnType<ComponentApi['refunds']['forCheckout']>[number]
+/**
+ * One checkout of a thing with what Stripe or PayPal said about it, oldest first (truncated: more entries than were read),
+ * and the payment on their site (null before a payment exists).
+ */
+export type CheckoutTimeline = FunctionReturnType<ComponentApi['timeline']['forRef']>['checkouts'][number] & { dashboardUrl: string | null }
+/** A thing's checkouts, newest first; truncated: it has more than were read, the oldest left out. */
+export type RefTimeline = { checkouts: CheckoutTimeline[]; truncated: boolean }
+export type TimelineEntry = CheckoutTimeline['entries'][number]
 export type IssueView = FunctionReturnType<ComponentApi['issues']['list']>['page'][number]
 
 /**
@@ -826,6 +835,20 @@ export class Payments<C extends GenericValidator = GenericValidator> {
   /** The checkouts for one thing in the app, newest first. */
   async forRef(ctx: RunQueryCtx, ref: Ref) {
     return await ctx.runQuery(this.component.checkouts.byRef, { ref })
+  }
+
+  /**
+   * What Stripe and PayPal said about one thing's checkouts (every press and retry), newest checkout first, each with its
+   * events oldest first: kind (paid, pending, approved, failed, expired, refunded, refund_pending, refund_failed, reversed,
+   * disputed, dispute_closed), when, and the amount, fee, decline code and reason, refund id or dispute the processor gave. Never the
+   * payloads. A checkout paid before v0.16.0 has no entries but still its `dashboardUrl`. `truncated` (on the result: more
+   * checkouts than were read; on a checkout: more entries) says a cap cut the read. For the app's admin pages: gate it with your own login.
+   */
+  async timeline(ctx: RunQueryCtx, ref: Ref): Promise<RefTimeline> {
+    const { checkouts, truncated } = await ctx.runQuery(this.component.timeline.forRef, { app: this.app, ref })
+    const stripeKey = this.options.stripe?.()?.secretKey ?? ''
+    const mode = { stripeLive: /^(sk|rk)_live_/.test(stripeKey), paypalApiBase: this.options.paypal?.()?.apiBase ?? PAYPAL_SANDBOX_API }
+    return { checkouts: checkouts.map((c) => ({ ...c, dashboardUrl: dashboardUrl(c, mode) })), truncated }
   }
 
   async byPaymentRef(ctx: RunQueryCtx, paymentRef: string): Promise<CheckoutView> {

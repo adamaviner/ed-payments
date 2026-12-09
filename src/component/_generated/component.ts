@@ -1744,7 +1744,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       cleanup: FunctionReference<
         "mutation",
         "internal",
-        { batch?: number; now: number },
+        { batch?: number; now: number; timelineBatch?: number },
         { deleted: number; more: boolean },
         Name
       >;
@@ -2485,6 +2485,118 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         { retentionDays: number },
+        null,
+        Name
+      >;
+    };
+    timeline: {
+      forRef: FunctionReference<
+        "query",
+        "internal",
+        {
+          app: string;
+          checkouts?: number;
+          entries?: number;
+          ref: { id: string; type: string };
+        },
+        {
+          checkouts: Array<{
+            amountCents: number;
+            checkoutId: string;
+            createdAt: number;
+            entries: Array<{
+              amountCents?: number;
+              at: number;
+              declineCode?: string;
+              declineReason?: string;
+              dispute?: {
+                id: string;
+                outcome?: string;
+                reason?: string;
+                status?: string;
+              };
+              eventId: string;
+              feeCents?: number;
+              kind:
+                | "paid"
+                | "pending"
+                | "approved"
+                | "failed"
+                | "expired"
+                | "refunded"
+                | "refund_pending"
+                | "refund_failed"
+                | "reversed"
+                | "disputed"
+                | "dispute_closed";
+              pendingReason?: string;
+              reason?: string;
+              refundId?: string;
+              type: string;
+            }>;
+            method: "card" | "ach" | "paypal";
+            paymentRef: string | null;
+            processor: "stripe" | "paypal";
+            processorCheckoutId: string | null;
+            status:
+              | "created"
+              | "pending"
+              | "verifying"
+              | "processing"
+              | "paid"
+              | "failed"
+              | "abandoned"
+              | "refund_needed";
+            truncated: boolean;
+          }>;
+          truncated: boolean;
+        },
+        Name
+      >;
+      record: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          eventId: string;
+          note: {
+            app: string;
+            facts: {
+              amountCents?: number;
+              at: number;
+              declineCode?: string;
+              declineReason?: string;
+              dispute?: {
+                id: string;
+                outcome?: string;
+                reason?: string;
+                status?: string;
+              };
+              feeCents?: number;
+              kind:
+                | "paid"
+                | "pending"
+                | "approved"
+                | "failed"
+                | "expired"
+                | "refunded"
+                | "refund_pending"
+                | "refund_failed"
+                | "reversed"
+                | "disputed"
+                | "dispute_closed";
+              pendingReason?: string;
+              reason?: string;
+              refundId?: string;
+            };
+            lookup: {
+              checkoutId?: string;
+              paymentRef?: string;
+              processorCheckoutId?: string;
+            };
+            type: string;
+          };
+          processor: "stripe" | "paypal";
+        },
         null,
         Name
       >;

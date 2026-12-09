@@ -457,7 +457,8 @@ export function fakePaypal({ apiBase = 'https://api-m.sandbox.paypal.com', searc
 
   /** The request a test posts to the app's webhook route, with headers the fake's verify endpoint accepts (or not), sent at `at` (default now). */
   function webhook(event: PaypalEvent, o: { valid?: boolean; at?: number } = {}): RequestInit {
-    const body = JSON.stringify(event)
+    // PayPal dates an event when it happens and sends it then; a fixture's own date is long past.
+    const body = JSON.stringify({ ...event, create_time: new Date(o.at ?? Date.now()).toISOString() })
     signed.set(`t-${event.id}`, body)
     return {
       method: 'POST',
